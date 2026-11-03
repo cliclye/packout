@@ -34,6 +34,20 @@ async function fetchBlueAlliance(endpoint, apiKey) {
   }
 }
 
+/** YouTube video title via oEmbed (no API key needed). Lets the user verify a TBA-supplied link before downloading. */
+async function fetchVideoTitle(videoId) {
+  if (!/^[\w-]{6,20}$/.test(String(videoId || ''))) return { error: 'Invalid video id.' };
+  try {
+    const target = encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`);
+    const res = await net.fetch(`https://www.youtube.com/oembed?url=${target}&format=json`, { headers: { 'User-Agent': 'Packout-Desktop' } });
+    if (!res.ok) return { error: res.status === 404 || res.status === 401 ? 'Video unavailable or private.' : `YouTube returned HTTP ${res.status}.` };
+    const body = await res.json();
+    return { title: body.title || '', author: body.author_name || '' };
+  } catch (e) {
+    return { error: `Could not reach YouTube: ${e.message}` };
+  }
+}
+
 /** FRC Nexus v1 GET (queuing status and match timing). Key goes in the Nexus-Api-Key header. */
 async function fetchNexus(endpoint, apiKey) {
   if (!apiKey) return { status: 401, error: 'Add your Nexus API key in Settings.' };
@@ -94,4 +108,4 @@ async function chat({ provider, apiKey, model, system, messages }) {
   }
 }
 
-module.exports = { fetchBlueAlliance, fetchNexus, chat };
+module.exports = { fetchBlueAlliance, fetchNexus, fetchVideoTitle, chat };

@@ -33,6 +33,94 @@ const when = (iso) => {
   }
 };
 
+
+const LEVEL = { qm: 'Quals', ef: 'Eighths', qf: 'Quarters', sf: 'Semis', f: 'Finals' };
+const tbaMatchLabel = (m) => (m.comp_level === 'qm' ? `Quals ${m.match_number}` : m.comp_level === 'f' ? `Finals ${m.match_number}` : `${LEVEL[m.comp_level] || m.comp_level} ${m.set_number}${m.match_number > 1 ? ` · M${m.match_number}` : ''}`);
+const tbaOrder = ['qm', 'ef', 'qf', 'sf', 'f'];
+
+/** Pick a match from The Blue Alliance and use its YouTube video, showing the real title so the user can verify it. */
+function TbaVideoFinder({ defaultEvent, onPick }) {
+  const [eventKey, setEventKey] = useState(defaultEvent || '');
+  const [matches, setMatches] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [selKey, setSelKey] = useState('');
+  const [titles, setTitles] = useState({}); // videoId -> {title, author, error}
+
+  const loadTitle = useCallback(async (id) => {
+    setTitles((t) => (t[id] ? t : { ...t, [id]: { loading: true } }));
+    try {
+      const r = await api.video.title(id);
+      setTitles((t) => ({ ...t, [id]: r }));
+    } catch (e) {
+      setTitles((t) => ({ ...t, [id]: { error: e.message } }));
+    }
+  }, []);
+
+  const load = async () => {
+    const key = eventKey.trim().toLowerCase();
+    if (!key) { setError('Enter an event key such as 2026pncmp.'); return; }
+    setLoading(true); setError(''); setSelKey(''); setMatches(null);
+    try {
+      const res = await api.tba.fetch(`/event/${encodeURIComponent(key)}/matches`);
+      if (res.error) throw new Error(res.error);
+      if (!Array.isArray(res.data)) throw new Error('Unexpected response from The Blue Alliance.');
+      const withVideo = res.data
+        .filter((m) => (m.videos || []).some((v) => v.type === 'youtube'))
+        .sort((a, b) => tbaOrder.indexOf(a.comp_level) - tbaOrder.indexOf(b.comp_level) || a.set_number - b.set_number || a.match_number - b.match_number);
+      setMatches(withVideo);
+      if (!withVideo.length) setError('No match videos on The Blue Alliance for this event yet. Videos usually appear after the event streams are uploaded.');
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { if (defaultEvent) load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sel = matches?.find((m) => m.key === selKey);
+  const vids = (sel?.videos || []).filter((v) => v.type === 'youtube');
+  const choose = (key) => {
+    setSelKey(key);
+    const m = matches.find((x) => x.key === key);
+    (m?.videos || []).filter((v) => v.type === 'youtube').forEach((v) => loadTitle(v.key));
+  };
+  const teams = (m, c) => m.alliances[c].team_keys.map((k) => k.replace('frc', '')).join(', ');
+
+  return (
+    <div className="stack" style={{ gap: 10, padding: 12, border: '1px solid var(--border, rgba(128,128,128,.3))', borderRadius: 8 }}>
+      <strong>Find on The Blue Alliance</strong>
+      <div className="row">
+        <input className="input grow" value={eventKey} onChange={(e) => setEventKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load()} placeholder="Event key, e.g. 2026pncmp" spellCheck={false} />
+        <Button icon="search" loading={loading} onClick={load}>Find videos</Button>
+      </div>
+      {error && <div className="notice error">{error}</div>}
+      {matches && matches.length > 0 && (
+        <>
+          <select className="select" value={selKey} onChange={(e) => choose(e.target.value)}>
+            <option value="">Choose a match ({matches.length} with video)…</option>
+            {matches.map((m) => <option key={m.key} value={m.key}>{tbaMatchLabel(m)} — Red {teams(m, 'red')} vs Blue {teams(m, 'blue')}</option>)}
+          </select>
+          {sel && vids.map((v) => {
+            const t = titles[v.key];
+            const url = `https://www.youtube.com/watch?v=${v.key}`;
+            return (
+              <div key={v.key} className="row" style={{ justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{!t || t.loading ? 'Loading title…' : t.error ? 'Title unavailable' : t.title}</div>
+                  <small style={{ opacity: 0.7 }}>{t?.author ? `${t.author} · ` : ''}{t?.error ? `${t.error} · ` : ''}{url}</small>
+                </div>
+                <Button variant="primary" onClick={() => onPick({ url, matchNumber: sel.comp_level === 'qm' ? String(sel.match_number) : '' })}>Use this video</Button>
+              </div>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Stepper({ step, reach, onGo }) {
   const idx = STEPS.findIndex((s) => s.id === step);
   return (
@@ -382,6 +470,9 @@ export default function Trace() {
     <Card title="New analysis" subtitle="Where should the match footage come from?">
       <div className="stack">
         <Segmented value={srcType} onChange={setSrcType} options={[{ value: 'url', label: 'Video link' }, { value: 'file', label: 'Video file' }, { value: 'detections', label: 'Existing detections' }]} />
+        {srcType === 'url' && (
+          <TbaVideoFinder defaultEvent={comp.eventKey} onPick={(p) => { setUrl(p.url); if (p.matchNumber) setMatchLabel(p.matchNumber); store.toast('Video link filled in', 'success'); }} />
+        )}
         {srcType === 'url' && (
           <Field label="Match video link" hint="YouTube, Twitch or a direct video URL. A wide, high-angle view of the whole field works best.">
             <input className="input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://www.youtube.com/watch?v=…" spellCheck={false} />

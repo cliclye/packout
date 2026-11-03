@@ -245,6 +245,7 @@ handle('adb:start', () => adb.start((ev) => send('adb:event', ev)));
 handle('adb:stop', () => adb.stop());
 
 handle('tba:fetch', (endpoint, key) => netApi.fetchBlueAlliance(endpoint, key || storage.getSettings().tbaApiKey));
+handle('video:title', (videoId) => netApi.fetchVideoTitle(videoId));
 handle('update:check', (opts) => updater.check(opts || {}));
 handle('update:install', () => updater.install());
 handle('app:version', () => app.getVersion());

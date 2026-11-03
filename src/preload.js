@@ -52,7 +52,7 @@ contextBridge.exposeInMainWorld('packout', {
   nexus: { fetch: (endpoint) => call('nexus:fetch', endpoint) },
   llm: { chat: (req) => call('llm:chat', req) },
   tools: { status: () => call('tools:status'), updateYtDlp: () => call('tools:update-ytdlp'), installAll: (opts) => call('tools:install-all', opts), onEvent: subscribe('tools:event') },
-  video: { download: (req) => call('video:download', req) },
+  video: { download: (req) => call('video:download', req), title: (videoId) => call('video:title', videoId) },
   ai: {
     setup: () => call('ai:setup'),
     cancel: () => call('ai:cancel'),
