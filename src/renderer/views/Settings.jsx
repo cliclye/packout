@@ -111,6 +111,9 @@ export default function Settings() {
             <div className="stack">
               <SettingInput name="roboflowApiKey" type="secret" label="Roboflow API key" hint="Private key from roboflow.com → Settings → API Keys. Used to run the robot detection model." placeholder="Roboflow private API key" />
               <SettingInput name="pythonPath" label="Python executable (optional)" hint="Leave blank to auto-detect Python 3.9–3.12." placeholder="/opt/homebrew/bin/python3.12" mono />
+              <Field label="Detection speed" hint="Auto analyses 30 frames per second of video and halves that on computers too slow to keep up. Fast uses 10 — about three times quicker, with slightly rougher paths when robots cross.">
+                <Segmented value={settings.detectSpeed || 'auto'} onChange={(detectSpeed) => store.updateSettings({ detectSpeed })} options={[{ value: 'auto', label: 'Auto' }, { value: 'quality', label: 'Best quality' }, { value: 'fast', label: 'Fast' }]} />
+              </Field>
               <div className="grid-2" style={{ gap: 12 }}>
                 <Field label="YouTube sign-in" hint="Lets yt-dlp use your browser login when YouTube blocks downloads.">
                   <select className="select" style={{ width: '100%' }} value={settings.ytdlpCookiesBrowser || ''} onChange={(e) => store.updateSettings({ ytdlpCookiesBrowser: e.target.value })}>

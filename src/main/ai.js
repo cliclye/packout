@@ -24,6 +24,25 @@ const dataDir = () => ensureDir(path.join(aiRoot(), 'data'));
 const venvDir = () => path.join(aiRoot(), 'venv');
 const venvPython = () => path.join(venvDir(), isWin ? 'Scripts' : 'bin', isWin ? 'python.exe' : 'python');
 
+// Roboflow's `inference` caches model weights in /tmp/cache by default, which
+// macOS empties on reboot — so every few days detection silently re-downloaded
+// the ~50 MB model, and failed outright without internet. Keep it with the app.
+const DETECTOR_MODEL = '1294-ai-scouting/14';
+const modelCacheDir = () => ensureDir(path.join(aiRoot(), 'model-cache'));
+// written by detector.py once the model has loaded from this cache
+const modelCached = () => fs.existsSync(path.join(modelCacheDir(), 'packout-ready-' + DETECTOR_MODEL.split('/').join('-')));
+const detectorEnv = (apiKey) => {
+  const cache = modelCacheDir();
+  return richEnv({ ROBOFLOW_API_KEY: apiKey, MODEL_CACHE_DIR: cache, INFERENCE_HOME: cache });
+};
+
+/** Detection rate presets (frames analysed per second of video). */
+const DETECT_SPEEDS = {
+  auto: ['--fps', '30', '--min-fps', '15'], // full rate, halves itself on slow computers
+  quality: ['--fps', '30'],
+  fast: ['--fps', '10'], // for computers without a GPU / Neural Engine (~3x less work)
+};
+
 function resourcePath(...rel) {
   const candidates = [
     path.join(app.getAppPath(), 'src', 'resources', ...rel),
@@ -112,6 +131,7 @@ async function toolStatus() {
     ytdlp: (fs.existsSync(ytBin()) ? ytBin() : null) || findCommand(['yt-dlp', 'yt-dlp_macos']),
     ffmpeg: findCommand(['ffmpeg']),
     roboflowKey: Boolean(settings.roboflowApiKey),
+    modelCached: modelCached(),
     workDir: aiRoot(),
   };
 }
@@ -139,8 +159,28 @@ async function setupEnvironment(onLog) {
   if (res.code !== 0) throw new Error('Package installation failed.\n' + res.tail);
   const missing = await envMissing();
   if (missing.length) throw new Error('Installed, but these modules are still missing: ' + missing.join(', '));
+  await warmupModel(log);
   log('AI environment is ready.');
   return true;
+}
+
+/**
+ * Downloads the detection model into the persistent cache now, while there is
+ * internet, so a later detection run (e.g. at a venue with bad Wi-Fi) starts
+ * immediately and works offline. Best-effort: detection downloads it anyway.
+ */
+async function warmupModel(log = () => {}) {
+  const key = getSettings().roboflowApiKey;
+  if (!key || modelCached()) return modelCached();
+  log('Downloading the robot detection model so detection also works offline…');
+  const res = await runProcess(venvPython(), [resourcePath('ai', 'detector.py'), '--warmup', '--model-id', DETECTOR_MODEL], {
+    cwd: aiRoot(),
+    env: detectorEnv(key),
+    onStart: track,
+  });
+  if (wasCancelled()) throw new Error('Cancelled');
+  if (res.code !== 0) log('Could not download the model yet (' + (res.tail.split('\n').filter((l) => /ERROR/.test(l)).pop() || 'no connection') + '). It will be downloaded on the first detection.');
+  return modelCached();
 }
 
 // ------------------------------------------------------------------- runs ---
@@ -417,15 +457,24 @@ async function detect(id) {
   const dir = runDir(id);
   const output = path.join(dir, 'output.json');
   fs.rmSync(output, { force: true });
-  const args = [resourcePath('ai', 'detector.py'), '--video', run.videoPath, '--output', output, '--cover', path.join(dir, 'cover.png')];
+  const speed = DETECT_SPEEDS[settings.detectSpeed] || DETECT_SPEEDS.auto;
+  const args = [
+    resourcePath('ai', 'detector.py'),
+    '--video', run.videoPath, '--output', output, '--cover', path.join(dir, 'cover.png'),
+    '--model-id', DETECTOR_MODEL, ...speed,
+  ];
+  if (!modelCached()) emit({ runId: id, job: 'detect', type: 'log', message: 'First run: downloading the detection model (~50 MB). Later runs work offline.' });
 
+  let hasFeatures = false;
   const res = await runProcess(venvPython(), args, {
     cwd: dir,
-    env: richEnv({ ROBOFLOW_API_KEY: settings.roboflowApiKey }),
+    env: detectorEnv(settings.roboflowApiKey),
     onStart: track,
     onLine: (line) => {
       const m = /^PROGRESS (\d+) (\d+)/.exec(line);
       if (m) emit({ runId: id, job: 'detect', type: 'progress', value: Math.min(1, +m[1] / Math.max(1, +m[2])), detail: `${m[1]} / ${m[2]} frames` });
+      else if (/^FEATURES/.test(line)) hasFeatures = true;
+      else if (/^NOTE /.test(line)) emit({ runId: id, job: 'detect', type: 'log', message: line.slice(5) });
       else if (!/^(DONE|WARNING|INFO)/.test(line) || /^DONE/.test(line)) emit({ runId: id, job: 'detect', type: 'log', message: line });
     },
   });
@@ -434,7 +483,9 @@ async function detect(id) {
     const msg = res.tail.split('\n').filter((l) => /ERROR|Error|error/.test(l)).pop() || res.tail.split('\n').slice(-4).join('\n');
     throw new Error('Detection failed.\n' + msg);
   }
-  await addAppearance(id, output);
+  // The detector measures bumper colours while it has each frame in memory;
+  // the separate pass over the video is only needed for older detector output.
+  if (!hasFeatures) await addAppearance(id, output);
   return getRun(id);
 }
 
@@ -508,6 +559,6 @@ function saveCsv({ robots, dir }) {
 module.exports = {
   setEmitter, cancel, toolStatus, setupEnvironment, findPython, ytBin, ytVenv,
   listRuns, getRun, createRun, updateRun, deleteRun, importDetections, setCover,
-  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, trackRun, saveCsv,
+  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, warmupModel, trackRun, saveCsv,
   paths: { aiRoot, dataDir },
 };

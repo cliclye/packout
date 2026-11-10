@@ -34,7 +34,8 @@ with open(args.detections, "r", encoding="utf-8") as fh:
 wanted = {}
 for d in dets:
     if d.get("class_name") == "Robot":
-        wanted.setdefault(int(d["frame_id"]), []).append(d)
+        # frame_id is 1-based (InferencePipeline numbering); `index` below is 0-based
+        wanted.setdefault(int(d["frame_id"]) - 1, []).append(d)
 if not wanted:
     print("DONE 0", flush=True)
     sys.exit(0)

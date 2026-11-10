@@ -16,6 +16,7 @@ const DEFAULT_SETTINGS = {
   ytdlpCookiesFile: '',
   ytdlpCookiesBrowser: '',
   pythonPath: '',
+  detectSpeed: 'auto', // 'auto' | 'quality' | 'fast' — see DETECT_SPEEDS in ai.js
   theme: 'system',
   onboardingDone: false,
   fieldCalibration: null,
