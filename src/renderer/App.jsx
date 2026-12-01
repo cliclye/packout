@@ -3,44 +3,60 @@ import { api } from './api';
 import { store, useApp, useCurrent } from './store';
 import { Button, DialogHost, Empty, Field, Icon, Logo, Modal, Toasts, confirmDialog } from './components/ui';
 import CompetitionModal from './components/CompetitionModal';
-import Dashboard from './views/Dashboard';
+import Home from './views/Home';
 import Event from './views/Event';
 import Strategy from './views/Strategy';
 import Picklist from './views/Picklist';
 import Teams from './views/Teams';
 import Analysis from './views/Analysis';
+import DeepDive, { Compare } from './views/DeepDive';
 import Film from './views/Film';
 import Trace from './views/Trace';
 import Pit from './views/Pit';
-import Custom from './views/Custom';
 import Sync from './views/Sync';
 import Settings from './views/Settings';
 import Onboarding from './views/Onboarding';
 import { importPaths } from './lib/importing';
 import UpdateNotice from './components/UpdateNotice';
 
-const NAV = [
-  { group: 'Scout', items: [
-    { id: 'dashboard', label: 'Dashboard', icon: 'dashboard' },
-    { id: 'event', label: 'Event Live', icon: 'pulse' },
-    { id: 'strategy', label: 'Game Plan', icon: 'crosshair' },
-    { id: 'picklist', label: 'Picklist', icon: 'picklist' },
-    { id: 'teams', label: 'Teams', icon: 'users' },
-    { id: 'analysis', label: 'Analysis', icon: 'chart' },
-    { id: 'custom', label: 'Custom Data', icon: 'sliders' },
-  ] },
-  { group: 'Review', items: [
-    { id: 'film', label: 'Film Review', icon: 'film' },
-    { id: 'trace', label: 'AI Trace', icon: 'route' },
-    { id: 'pit', label: 'Pit Scouting', icon: 'wrench' },
-  ] },
-  { group: 'Data', items: [
-    { id: 'sync', label: 'Sync & Import', icon: 'sync' },
-    { id: 'settings', label: 'Settings', icon: 'sliders' },
-  ] },
-];
+/** Pages that are only a component without their own scrolling page wrapper. */
+const paged = (C) =>
+  function PagedView() {
+    return <div className="page"><div className="page-inner"><C /></div></div>;
+  };
 
-const VIEWS = { dashboard: Dashboard, event: Event, strategy: Strategy, picklist: Picklist, teams: Teams, analysis: Analysis, custom: Custom, film: Film, trace: Trace, pit: Pit, sync: Sync, settings: Settings };
+/**
+ * Navigation: a handful of sections, each holding one or more pages shown as
+ * tabs. Page ids are the same ones store.go() has always used, so every
+ * "open X" link in the app keeps working.
+ */
+const SECTIONS = [
+  { id: 'home', label: 'Home', icon: 'dashboard', pages: [{ id: 'dashboard', label: 'Home', view: Home }] },
+  { id: 'event', label: 'Event', icon: 'pulse', pages: [{ id: 'event', label: 'Event', view: Event }] },
+  { id: 'plan', label: 'Game Plan', icon: 'crosshair', pages: [{ id: 'strategy', label: 'Game Plan', view: Strategy }] },
+  {
+    id: 'teams', label: 'Teams', icon: 'users',
+    pages: [
+      { id: 'teams', label: 'All teams', view: Teams },
+      { id: 'deepdive', label: 'Deep dive', view: paged(DeepDive) },
+      { id: 'compare', label: 'Compare', view: paged(Compare) },
+      { id: 'analysis', label: 'Charts', view: Analysis },
+      { id: 'pit', label: 'Pit scouting', view: Pit },
+    ],
+  },
+  { id: 'picklist', label: 'Picklist', icon: 'picklist', pages: [{ id: 'picklist', label: 'Picklist', view: Picklist }] },
+  {
+    id: 'video', label: 'Video', icon: 'film',
+    pages: [
+      { id: 'film', label: 'Film review', view: Film },
+      { id: 'trace', label: 'AI trace', view: Trace },
+    ],
+  },
+  { id: 'data', label: 'Import & Sync', icon: 'sync', pages: [{ id: 'sync', label: 'Import & Sync', view: Sync }] },
+];
+const SETTINGS = { id: 'settings', label: 'Settings', icon: 'sliders', pages: [{ id: 'settings', label: 'Settings', view: Settings }] };
+const ALL_SECTIONS = [...SECTIONS, SETTINGS];
+const sectionOf = (page) => ALL_SECTIONS.find((s) => s.pages.some((p) => p.id === page)) || SECTIONS[0];
 
 function CompSwitcher({ onNew }) {
   const { competitions, currentId } = useApp();
@@ -113,10 +129,12 @@ function CompSwitcher({ onNew }) {
   );
 }
 
-function Sidebar({ onNew }) {
+function Sidebar({ onNew, lastPage }) {
   const { page, saveState, settings } = useApp();
+  const active = sectionOf(page).id;
   const theme = settings.theme || 'system';
   const nextTheme = { system: 'light', light: 'dark', dark: 'system' }[theme];
+  const open = (sec) => store.go(lastPage.current[sec.id] || sec.pages[0].id);
   return (
     <aside className="sidebar">
       <div className="brand drag">
@@ -124,29 +142,48 @@ function Sidebar({ onNew }) {
         <span>Packout</span>
       </div>
       <CompSwitcher onNew={onNew} />
-      <nav>
-        {NAV.map((g) => (
-          <div key={g.group} className="nav-group">
-            <div className="nav-label">{g.group}</div>
-            {g.items.map((it) => (
-              <button key={it.id} type="button" className={`nav-item ${page === it.id ? 'active' : ''}`} onClick={() => store.go(it.id)}>
-                <Icon name={it.icon} size={17} />
-                <span>{it.label}</span>
-              </button>
-            ))}
-          </div>
+      <nav className="nav" aria-label="Sections">
+        {SECTIONS.map((sec) => (
+          <button key={sec.id} type="button" className={`nav-item ${active === sec.id ? 'active' : ''}`} aria-current={active === sec.id ? 'page' : undefined} onClick={() => open(sec)}>
+            <Icon name={sec.icon} size={18} />
+            <span>{sec.label}</span>
+          </button>
         ))}
       </nav>
       <UpdateNotice />
       <div className="sidebar-foot">
-        <span className={`save-state ${saveState}`} title="Your data is stored locally on this computer">
-          <i /> {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved locally'}
-        </span>
-        <button type="button" className="icon-btn" title={`Theme: ${theme} (click for ${nextTheme})`} onClick={() => store.updateSettings({ theme: nextTheme })}>
-          <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'layers'} size={16} />
+        <button type="button" className={`nav-item ${active === 'settings' ? 'active' : ''}`} onClick={() => store.go('settings')}>
+          <Icon name="sliders" size={18} />
+          <span>Settings</span>
         </button>
+        <div className="sidebar-status">
+          <span className={`save-state ${saveState}`} title="Your data is stored locally on this computer">
+            <i /> {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved on this computer'}
+          </span>
+          <button type="button" className="icon-btn" title={`Theme: ${theme} (click for ${nextTheme})`} aria-label="Change theme" onClick={() => store.updateSettings({ theme: nextTheme })}>
+            <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'layers'} size={16} />
+          </button>
+        </div>
       </div>
     </aside>
+  );
+}
+
+function SectionHead({ section, page }) {
+  const tabs = section.pages.length > 1;
+  return (
+    <header className={`section-head drag ${tabs ? '' : 'no-tabs'}`}>
+      <div className="section-title"><h1>{section.label}</h1></div>
+      {tabs && (
+        <div className="tabs" role="tablist" aria-label={section.label}>
+          {section.pages.map((p) => (
+            <button key={p.id} type="button" role="tab" aria-selected={p.id === page} className={`tab ${p.id === page ? 'active' : ''}`} style={{ WebkitAppRegion: 'no-drag' }} onClick={() => store.go(p.id)}>
+              {p.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </header>
   );
 }
 
@@ -156,6 +193,7 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const bootstrapped = useRef(false);
   const autoPrompted = useRef(false);
+  const lastPage = useRef({});
 
   useEffect(() => {
     store.init();
@@ -203,12 +241,15 @@ export default function App() {
   if (!ready) return <div className="boot"><Logo size={44} /></div>;
   if (!settings.onboardingDone) return <><Onboarding /><Toasts /></>;
 
-  const View = VIEWS[page] || Dashboard;
-  const needsComp = !comp && page !== 'settings';
+  const section = sectionOf(page);
+  const entry = section.pages.find((p) => p.id === page) || section.pages[0];
+  lastPage.current[section.id] = entry.id;
+  const View = entry.view;
+  const needsComp = !comp && section.id !== 'settings';
 
   return (
     <div className="app">
-      <Sidebar onNew={() => setShowNew(true)} />
+      <Sidebar onNew={() => setShowNew(true)} lastPage={lastPage} />
       <main className="main">
         <div className="titlebar drag" />
         {needsComp ? (
@@ -221,7 +262,10 @@ export default function App() {
             />
           </div>
         ) : (
-          <View key={`${page}:${comp?.id || ''}`} />
+          <>
+            <SectionHead section={section} page={entry.id} />
+            <View key={`${entry.id}:${comp?.id || ''}`} />
+          </>
         )}
       </main>
       {showNew && <CompetitionModal onClose={() => setShowNew(false)} />}

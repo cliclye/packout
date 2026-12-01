@@ -95,8 +95,8 @@ export default function TeamDetail({ teamNumber }) {
             {summary.flags.map((f) => <Badge key={f} tone="neutral">{f}</Badge>)}
           </div>
         </div>
-        <button type="button" className="link-btn" onClick={() => { store.setSelectedTeam(summary.teamNumber); store.go('teams'); }}>
-          Open in Teams →
+        <button type="button" className="link-btn" onClick={() => { store.setSelectedTeam(summary.teamNumber); store.go('deepdive'); }}>
+          Full profile →
         </button>
       </div>
 

@@ -3,7 +3,6 @@ import { getSummaries, store, useApp, useCurrent } from '../store';
 import { Button, Card, Empty, PageHeader, Segmented, SearchInput, Stat, fmt, pct } from '../components/ui';
 import { BarList, Distribution, LineChart, Scatter } from '../components/charts';
 import { median, percentile, stddev } from '../../shared/analytics';
-import DeepDive, { Compare } from './DeepDive';
 import { estimatedScore, byNatural, naturalNumber } from '../../shared/models';
 
 const METRICS = [
@@ -179,20 +178,11 @@ function Overview() {
 }
 
 export default function Analysis() {
-  const [tab, setTab] = useState('overview');
   return (
     <div className="page">
       <div className="page-inner">
-        <PageHeader
-          title="Analysis"
-          subtitle="League overview, single-team deep dives and head-to-head comparison"
-          actions={<Segmented value={tab} onChange={setTab} options={[{ value: 'overview', label: 'Overview' }, { value: 'deep', label: 'Team deep dive' }, { value: 'compare', label: 'Compare' }]} />}
-        />
-        <div key={tab} className="tab-body">
-          {tab === 'overview' && <Overview />}
-          {tab === 'deep' && <DeepDive />}
-          {tab === 'compare' && <Compare />}
-        </div>
+        <PageHeader subtitle="League overview: who scores, who is consistent and how roles are spread" />
+        <Overview />
       </div>
     </div>
   );

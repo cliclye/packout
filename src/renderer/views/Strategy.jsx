@@ -164,7 +164,7 @@ export default function Strategy() {
     if (!canTba) return;
     setLoading(true);
     try {
-      const d = await loadEvent(eventKey);
+      const d = await loadEvent(eventKey, eventMemo.key === eventKey ? eventMemo.data : event);
       eventMemo.key = eventKey;
       eventMemo.data = d;
       if (alive.current) { setEvent(d); setError(''); }
@@ -204,7 +204,7 @@ export default function Strategy() {
   const match = mine.find((m) => m.key === matchKey) || null;
 
   const field = useMemo(() => buildField(comp.matches, comp.paths, summaries), [comp.matches, comp.paths, summaries]);
-  const fit = useMemo(() => fitModel(event ? event.matches : [], comp.matches, { tbaOprs: event?.oprs }), [event, comp.matches]);
+  const fit = useMemo(() => fitModel(event ? event.matches : [], comp.matches, { tbaOprs: event?.oprs, priors: event?.priors }), [event, comp.matches]);
 
   const plan = useMemo(() => {
     if (!match || !ours) return null;

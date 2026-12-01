@@ -57,7 +57,7 @@ function AccuracyBanner({ fit, matches, info, onOpen }) {
         ))}
       </div>
       <div className="acc-meta">
-        <span>{small && bt.n ? 'Small sample — still learning' : 'Graded blind on matches it hadn’t seen'}</span>
+        <span>{small && bt.n ? 'Small sample — still learning' : 'Each match predicted from earlier matches only'}</span>
         {bt.brier !== null && <span>Brier {bt.brier.toFixed(3)}</span>}
       </div>
     </button>
@@ -139,7 +139,7 @@ export default function Event() {
     if (!eventKey || !canLive) return;
     if (!silent) setLoading(true);
     try {
-      const d = await loadEvent(eventKey);
+      const d = await loadEvent(eventKey, eventMemo.key === eventKey ? eventMemo.data : snap);
       if (!alive.current) return;
       eventMemo.key = eventKey;
       eventMemo.data = d;
@@ -169,8 +169,8 @@ export default function Event() {
   }, []);
 
   const scoutedBy = useMemo(() => Object.fromEntries(summaries.map((s) => [s.teamNumber, s])), [summaries]);
-  // Rating model: TBA results + our scouting (leave-one-out σ, so confidence is honest).
-  const fit = useMemo(() => (data ? fitModel(data.matches, comp.matches, { tbaOprs: data.oprs }) : null), [data, comp.matches]);
+  // Rating model: TBA results + previous-event ratings + our scouting (σ from a chronological backtest, so confidence is honest).
+  const fit = useMemo(() => (data ? fitModel(data.matches, comp.matches, { tbaOprs: data.oprs, priors: data.priors }) : null), [data, comp.matches]);
   const predFor = useCallback((m) => (fit ? predictMatch(fit.model, m.alliances.red.team_keys, m.alliances.blue.team_keys) : null), [fit]);
   const openTeam = (n) => {
     if (scoutedBy[n]) { store.setSelectedTeam(n); store.go('teams'); } else api.shell.openExternal(tbaTeamUrl(n, data?.info?.year || new Date().getFullYear()));
@@ -452,8 +452,8 @@ function PredictTab({ data, fit, comp, scoutedBy, myTeam, info, now, onTeam, pre
   const custom = red.every(Boolean) && blue.every(Boolean) ? predictMatch(model, red, blue) : null;
   const hasSignal = rated.some((r) => r.source !== 'prior');
   const scoutedTeams = rated.filter((r) => r.scoutMatches > 0).length;
-  const sourceTone = { blend: 'accent', tba: 'neutral', scouting: 'ok', prior: 'neutral' };
-  const sourceLabel = { blend: 'Scouting + TBA', tba: 'TBA results', scouting: 'Scouting only', prior: 'No data' };
+  const sourceTone = { blend: 'accent', tba: 'neutral', scouting: 'ok', 'last event': 'violet', prior: 'neutral' };
+  const sourceLabel = { blend: 'Scouting + TBA', tba: 'TBA results', scouting: 'Scouting only', 'last event': 'Last event', prior: 'No data' };
   const topN = Math.min(8, Math.max(1, Math.floor(sim.length / 4)));
 
   if (!hasSignal) return <Card><Empty icon="chart" title="Not enough data to predict yet" body="Predictions start once a few matches have been played on TBA or you've scouted some teams." /></Card>;
@@ -461,7 +461,7 @@ function PredictTab({ data, fit, comp, scoutedBy, myTeam, info, now, onTeam, pre
   return (
     <div className="stack" style={{ gap: 16 }}>
       <div className="stat-grid four" style={{ marginBottom: 0 }}>
-        <Stat label="Model accuracy" value={backtest.accuracy === null ? '–' : `${Math.round(backtest.accuracy * 100)}%`} hint={backtest.n ? `${backtest.correct}/${backtest.n} played matches called right (blind)` : 'needs 6+ played matches'} tone="ok" />
+        <Stat label="Model accuracy" value={backtest.accuracy === null ? '–' : `${Math.round(backtest.accuracy * 100)}%`} hint={backtest.n ? `${backtest.correct}/${backtest.n} called right, each from earlier matches only` : 'needs 6+ played matches'} tone="ok" />
         <Stat label="Typical score error" value={backtest.sigma ? `±${Math.round(backtest.sigma)}` : '–'} hint="per alliance, points" tone="accent" />
         <Stat label="Teams rated" value={rated.length} hint={`${scoutedTeams} with your scouting`} tone="teal" />
         <Stat label="Matches left" value={upcoming.length} hint={`${Math.round(model.trainedOn)} played used for ratings`} tone="pink" />
@@ -514,9 +514,9 @@ function PredictTab({ data, fit, comp, scoutedBy, myTeam, info, now, onTeam, pre
         </div>
 
         <div className="col">
-          <Card title="Model accuracy" subtitle="How the model did on matches it hadn’t seen">
+          <Card title="Model accuracy" subtitle="How the model did, predicting each match from earlier ones">
             <p className="muted" style={{ lineHeight: 1.5 }}>
-              Every played match is predicted by a model trained on all <em>other</em> matches (and without that match’s scouting rows), so these numbers aren’t flattered.
+              Every played match is predicted by a model that only saw the matches (and scouting) from <em>before</em> it — exactly the situation of a live prediction, so these numbers aren’t flattered.
               {backtest.brier !== null && <> Brier score <strong>{backtest.brier.toFixed(3)}</strong> (0.25 = coin flip, lower is better).</>}
             </p>
             <div className="metric-rows" style={{ marginTop: 12 }}>
@@ -530,7 +530,7 @@ function PredictTab({ data, fit, comp, scoutedBy, myTeam, info, now, onTeam, pre
               </div>
             </div>
             <p className="muted" style={{ marginTop: 12, fontSize: 12.5 }}>
-              Ratings blend {model.scale ? 'your scouted average points (mapped onto the match-score scale)' : 'scouting'} with a regularised OPR fitted to TBA scores. Early in an event scouting carries more weight; as results accumulate, TBA takes over.
+              Each team starts from its rating at its previous event this season, then a regularised OPR fitted to this event's TBA scores (with penalty points removed) takes over as matches are played. {model.scale ? 'Your scouted average points are mapped onto the same scale and blended in.' : 'Scouting data is blended in once enough teams are scouted.'} Accuracy is measured by predicting each match only from the matches before it.
             </p>
           </Card>
 

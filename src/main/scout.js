@@ -224,6 +224,8 @@ function extractFrames(detections, calibration, teleopStartSec = 0, opts = {}) {
       pt.conf = Number.isFinite(det.confidence) ? det.confidence : 0;
       pt.w = (det.x_max - det.x_min) / det.frame_width;
       if (Array.isArray(det.feat)) pt.f = det.feat; // colour signature from appearance.py, when present
+      pt.fid = det.frame_id; // the pixel box, so tracked robots can be read back (team numbers)
+      pt.box = [det.x_min, det.y_min, det.x_max, det.y_max];
       current.push(pt);
     }
   }
@@ -488,5 +490,5 @@ function historyToCsv(history) {
 module.exports = {
   Point, Line, hungarian, estimateXcoord, estimateYcoord,
   DEFAULT_CALIBRATION, parseCalibrationText, serializeCalibration, validateCalibration,
-  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW,
+  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW, AUTO_SECONDS,
 };

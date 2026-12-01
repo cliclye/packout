@@ -107,15 +107,32 @@ export function Spinner({ size = 16 }) {
 
 // ----------------------------------------------------------------- layout ---
 
-export function PageHeader({ title, subtitle, actions }) {
+/**
+ * A page's toolbar under the section header (which already shows the title):
+ * a line of context on the left and the page's actions on the right.
+ * `title` is accepted for older call sites but not shown.
+ */
+export function PageHeader({ subtitle, actions }) {
+  if (!subtitle && !actions) return null;
   return (
     <header className="page-header">
-      <div>
-        <h1>{title}</h1>
-        {subtitle && <p>{subtitle}</p>}
-      </div>
+      {subtitle && <p>{subtitle}</p>}
       {actions && <div className="page-actions">{actions}</div>}
     </header>
+  );
+}
+
+/** Section tabs inside a page (same look as the section header tabs). */
+export function Tabs({ value, onChange, options }) {
+  return (
+    <div className="tabs inline" role="tablist">
+      {options.map((o) => (
+        <button key={o.value} type="button" role="tab" aria-selected={value === o.value} className={`tab ${value === o.value ? 'active' : ''}`} onClick={() => onChange(o.value)}>
+          {o.label}
+          {o.count !== undefined && <span className="tab-count">{o.count}</span>}
+        </button>
+      ))}
+    </div>
   );
 }
 

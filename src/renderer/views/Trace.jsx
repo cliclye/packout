@@ -2,7 +2,7 @@ import ToolInstaller from '../components/ToolInstaller';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasDesktop, mediaUrl } from '../api';
 import { store, useApp, useCurrent } from '../store';
-import { Badge, Button, Card, Empty, Field, Icon, LogBox, PageHeader, Progress, Segmented, Stat, confirmDialog, fmt } from '../components/ui';
+import { Badge, Button, Card, Empty, Field, Icon, LogBox, PageHeader, Progress, Segmented, Spinner, Stat, confirmDialog, fmt } from '../components/ui';
 import Calibration from '../components/Calibration';
 import FieldView, { FieldLegend } from '../components/FieldView';
 import PathReplay from '../components/PathReplay';
@@ -175,12 +175,16 @@ export default function Trace() {
   const [slots, setSlots] = useState(['', '', '', '', '', '']);
   const [redOnLeft, setRedOnLeft] = useState(settings.redOnLeft !== false);
   const [matchStart, setMatchStart] = useState('');
+  const [startInfo, setStartInfo] = useState(null); // { time, source } when detected automatically
+  const [detectingStart, setDetectingStart] = useState(false);
   const [corners, setCorners] = useState(settings.fieldCalibration || DEFAULT_CAL);
   const [tracking, setTracking] = useState(false);
   const [trackError, setTrackError] = useState('');
   const [manual, setManual] = useState(null); // {left:[], right:[], message}
   const [coverBust, setCoverBust] = useState(0);
   const [calibTouched, setCalibTouched] = useState(false);
+  // "Fill in from video": { busy, value, detail, error, result }
+  const [autoTeams, setAutoTeams] = useState({ busy: false, value: 0, detail: '', error: '', result: null });
 
   // results
   const [result, setResult] = useState(null);
@@ -238,6 +242,8 @@ export default function Trace() {
       api.ai.onEvent((ev) => {
         if (ev.job === 'setup') {
           patchJob('setup', (j) => (ev.type === 'log' ? { log: [...j.log, ev.message].slice(-200) } : {}));
+        } else if (ev.runId && ev.runId === runIdRef.current && ev.job === 'teams' && ev.type === 'progress') {
+          setAutoTeams((a) => ({ ...a, value: ev.value, detail: ev.detail || a.detail }));
         } else if (ev.runId && ev.runId === runIdRef.current && (ev.job === 'download' || ev.job === 'detect')) {
           if (ev.type === 'progress') patchJob(ev.job, { value: ev.value, detail: ev.detail || '' });
           else if (ev.type === 'log') patchJob(ev.job, (j) => ({ log: [...j.log, ev.message].slice(-200) }));
@@ -254,6 +260,7 @@ export default function Trace() {
       setImported(false);
       setManual(null);
       setTrackError('');
+      setAutoTeams({ busy: false, value: 0, detail: '', error: '', result: null });
       setHidden(new Set());
       setJobs((j) => ({ ...j, download: emptyJob, detect: emptyJob }));
       setCalibTouched(Boolean(r.calibration || settings.fieldCalibration));
@@ -263,6 +270,7 @@ export default function Trace() {
       else setSlots(['', '', '', '', '', '']);
       if (typeof r.redOnLeft === 'boolean') setRedOnLeft(r.redOnLeft);
       setMatchStart(r.matchStart ? String(r.matchStart) : '');
+      setStartInfo(null);
       setMatchLabel(r.matchNumber || '');
       setStep(r.hasDetections ? 'track' : 'process');
     },
@@ -367,11 +375,30 @@ export default function Trace() {
   const showing = teamList.filter((t) => t && t !== 'no_show').length;
   const canTrack = slotErrors.every((e) => !e) && showing > 0 && !tracking;
 
+  // Match start when the field is blank: robots starting to move, else the overlay clock, else the first full frame.
+  const ensureStart = async () => {
+    if (Number(matchStart) > 0) return Number(matchStart);
+    setDetectingStart(true);
+    try {
+      const d = await api.ai.detectStart(run.id, { calibration: corners });
+      setMatchStart(String(d.time));
+      setStartInfo(d);
+      return d.time;
+    } catch {
+      return 0;
+    } finally {
+      setDetectingStart(false);
+    }
+  };
+  useEffect(() => {
+    if (step === 'track' && run?.hasDetections && !matchStart && !detectingStart && !startInfo) ensureStart();
+  }, [step, run?.id]);
+
   const track = async (manualStarts, startOverride) => {
     setTrackError('');
     setTracking(true);
     try {
-      const start = startOverride !== undefined ? startOverride : Number(matchStart) || 0;
+      const start = startOverride !== undefined ? startOverride : Number(matchStart) || (await ensureStart());
       const params = { teams: teamList, calibration: corners, matchStart: start, redOnLeft, manualStarts: manualStarts || null };
       const res = await api.ai.track(run.id, params);
       await api.ai.update(run.id, { calibration: corners, teams: teamList, redOnLeft, matchStart: start, teleopStart: 0, matchNumber: matchLabel });
@@ -587,18 +614,48 @@ export default function Trace() {
     </div>
   );
 
+  const fillTeams = async () => {
+    setAutoTeams({ busy: true, value: 0, detail: 'Starting', error: '', result: null });
+    try {
+      const res = await api.ai.identifyTeams(run.id, { calibration: corners, redOnLeft, matchStart: Number(matchStart) || 0, schedule: comp.schedule, slots });
+      if (!res.ok) {
+        setAutoTeams({ busy: false, value: 0, detail: '', error: res.message, result: null });
+        return;
+      }
+      setSlots(res.slots);
+      setRedOnLeft(res.redOnLeft);
+      if (res.detectedStart) { setMatchStart(String(res.detectedStart.time)); setStartInfo(res.detectedStart); }
+      if (res.match && res.match.level === 'qm' && !matchLabel) setMatchLabel(String(res.match.number));
+      setAutoTeams({ busy: false, value: 1, detail: '', error: '', result: res });
+    } catch (e) {
+      setAutoTeams({ busy: false, value: 0, detail: '', error: e.message, result: null });
+    }
+  };
+  const swapSlots = (a, b) => setSlots((s) => s.map((v, i) => (i === a ? s[b] : i === b ? s[a] : v)));
+  const auto = autoTeams.result;
+  const SOURCE_TEXT = { schedule: 'from your loaded schedule', overlay: 'read from the score overlay', typed: 'from the numbers you typed' };
+
   const slotCard = (title, color, offset) => (
     <div className={`alliance-box ${color}`}>
       <h4>{title}</h4>
       <div className="team-inputs">
-        {[2, 1, 0].map((i) => {
+        {[2, 1, 0].map((i, row) => {
           const idx = offset + i;
           const noShow = slots[idx].trim() === 'no_show';
+          const thumb = auto && auto.thumbs ? auto.thumbs[idx] : null;
+          const check = auto && !auto.sure[idx];
           return (
-            <div className="slot" key={i}>
+            <div className={`slot ${thumb ? 'with-photo' : ''}`} key={i}>
               <span>{i + 1}</span>
-              <div className="row">
-                <input className="input grow" style={slotErrors[idx] === 'invalid' ? { borderColor: 'var(--danger)' } : null} value={noShow ? 'no_show' : slots[idx]} disabled={noShow} placeholder={i === 0 ? 'closest to camera' : i === 2 ? 'furthest' : ''} onChange={(e) => setSlots((s) => s.map((v, j) => (j === idx ? e.target.value : v)))} />
+              {thumb && <img className="slot-photo" src={mediaUrl(thumb)} alt={`Robot starting in spot ${i + 1}`} title="This robot at the start of the match" />}
+              <div className="row grow">
+                <input className="input grow" style={slotErrors[idx] === 'invalid' ? { borderColor: 'var(--danger)' } : check ? { borderColor: 'var(--warn)' } : null} value={noShow ? 'no_show' : slots[idx]} disabled={noShow} placeholder={i === 0 ? 'closest to camera' : i === 2 ? 'furthest' : ''} onChange={(e) => setSlots((s) => s.map((v, j) => (j === idx ? e.target.value : v)))} />
+                {auto && (
+                  <span className="slot-swap">
+                    <button type="button" className="icon-btn" title="Swap with the robot above" aria-label="Swap with the robot above" disabled={row === 0} onClick={() => swapSlots(idx, idx + 1)}><Icon name="arrowRight" size={13} style={{ transform: 'rotate(-90deg)' }} /></button>
+                    <button type="button" className="icon-btn" title="Swap with the robot below" aria-label="Swap with the robot below" disabled={row === 2} onClick={() => swapSlots(idx, idx - 1)}><Icon name="arrowRight" size={13} style={{ transform: 'rotate(90deg)' }} /></button>
+                  </span>
+                )}
                 <label className="check" title="This team did not play"><input type="checkbox" checked={noShow} onChange={(e) => setSlots((s) => s.map((v, j) => (j === idx ? (e.target.checked ? 'no_show' : '') : v)))} /><span className="muted" style={{ fontSize: 12 }}>no-show</span></label>
               </div>
             </div>
@@ -610,14 +667,46 @@ export default function Trace() {
 
   const trackPanel = run && (
     <div className="grid-main">
+      <div className="col">
       <Card title="Field calibration" subtitle="Drag the yellow dots onto the four corners of the field" actions={<div className="row"><Button size="sm" variant="ghost" onClick={() => { setCorners(DEFAULT_CAL); setCalibTouched(false); }}>Reset</Button>{!run.coverPath && run.videoExists && <Button size="sm" icon="camera" onClick={() => captureFrame().catch((e) => setTrackError(e.message))}>Grab frame</Button>}</div>}>
         <Calibration imageSrc={coverSrc} corners={corners} onChange={(c) => { setCorners(c); setCalibTouched(true); }} redOnLeft={redOnLeft} />
         {!coverSrc && <div className="notice warn" style={{ marginTop: 10 }}>No preview frame is available for this analysis. Attach a video (or re-run detection) to calibrate visually — the saved calibration is used meanwhile.</div>}
         <p className="muted" style={{ marginTop: 10 }}>Corners are the field’s far-left, near-left, far-right and near-right corners as they appear in the video. The green outline should hug the carpet area, and the alliance labels should match the sides in the video.</p>
       </Card>
+        <Card title="Match timing">
+          <Field
+            label="Match starts at (video seconds)"
+            hint={detectingStart
+              ? 'Finding the start…'
+              : startInfo
+                ? `Found automatically ${({ motion: 'from when the robots start moving', clock: 'from the clock on the score overlay', 'first-frame': 'from the first frame showing every robot' })[startInfo.source] || ''}. Type a different time to override it.`
+                : 'Found automatically when left blank: when the robots start moving, or from the score overlay clock.'}
+          >
+            <div className="row">
+              <input className="input" type="number" min="0" step="0.1" value={matchStart} onChange={(e) => { setMatchStart(e.target.value); setStartInfo(null); }} placeholder="auto" style={{ maxWidth: 160 }} />
+              {detectingStart && <Spinner />}
+              {!detectingStart && run.hasDetections && <Button size="sm" variant="ghost" icon="rotate" onClick={() => { setMatchStart(''); setStartInfo(null); setTimeout(ensureStart, 0); }}>Detect again</Button>}
+            </div>
+          </Field>
+        </Card>
+      </div>
       <div className="col">
-        <Card title="Alliances">
+        <Card
+          title="Alliances"
+          actions={<Button size="sm" icon="sparkles" loading={autoTeams.busy} disabled={!run.hasDetections || !run.videoExists || !tools?.env?.ready} onClick={fillTeams} title={!run.videoExists ? 'Needs the match video' : 'Read the teams from the score overlay and bumpers'}>Fill in from video</Button>}
+        >
           <div className="stack">
+            {autoTeams.busy && <Progress value={autoTeams.value} indeterminate={!autoTeams.value} label="Identifying teams" detail={autoTeams.detail} />}
+            {autoTeams.error && <div className="notice warn">{autoTeams.error}</div>}
+            {auto && (
+              <div className={`notice ${auto.sure.every(Boolean) ? 'ok' : ''}`}>
+                {auto.match ? <strong>{auto.match.label}. </strong> : null}
+                Teams {SOURCE_TEXT[auto.source] || ''}; {auto.sideFromColour ? `${auto.redOnLeft ? 'red' : 'blue'} is on the left (from bumper colours)` : 'check which alliance is on the left'}.{' '}
+                {auto.sure.every(Boolean)
+                  ? 'Every robot was matched by its bumper number.'
+                  : `${auto.sure.filter((x) => !x).length} robot${auto.sure.filter((x) => !x).length === 1 ? '' : 's'} could not be read clearly — compare the photos with the numbers and use the arrows to swap.`}
+              </div>
+            )}
             <Field label="Which alliance is on the left side of the video?">
               <Segmented value={redOnLeft ? 'red' : 'blue'} onChange={(v) => setRedOnLeft(v === 'red')} options={[{ value: 'red', label: 'Red on left' }, { value: 'blue', label: 'Blue on left' }]} />
             </Field>
@@ -625,11 +714,6 @@ export default function Trace() {
             {slotCard('Right side', redOnLeft ? 'blue' : 'red', 3)}
             <p className="muted">List each side with the robot furthest from the camera at the top and the closest at the bottom. Mark robots that did not play as no-show.</p>
           </div>
-        </Card>
-        <Card title="Match timing">
-          <Field label="Match starts at (video seconds)" hint="Leave blank to detect it from when the robots start moving. Auto is the first 20 seconds after the match starts. You can also set it from the Replay view after tracking.">
-            <input className="input" type="number" min="0" step="0.1" value={matchStart} onChange={(e) => setMatchStart(e.target.value)} placeholder="auto-detect" style={{ maxWidth: 160 }} />
-          </Field>
         </Card>
         {manual && (
           <Card title="Enter starting positions">
@@ -706,38 +790,47 @@ export default function Trace() {
     <div className="page">
       <div className="page-inner">
         <PageHeader
-          title="AI Trace"
-          subtitle="Turn match video into robot paths — same tracker as scouting-ai"
-          actions={<Button icon="plus" onClick={() => { setRun(null); setStep('source'); setResult(null); setUrl(''); setFilePath(''); setDetJson(''); setDetCover(''); setMatchLabel(''); }}>New analysis</Button>}
+          subtitle="Turn match video into robot paths"
+          actions={
+            <>
+              {runs.length > 0 && (
+                <select className="select" value={run?.id || ''} onChange={(e) => { const r = runs.find((x) => x.id === e.target.value); if (r) openRun(r); }} style={{ maxWidth: 280 }} aria-label="Open an analysis">
+                  <option value="" disabled>Open an analysis…</option>
+                  {runs.map((r) => <option key={r.id} value={r.id}>{(r.label || r.id) + ' · ' + when(r.createdAt) + (r.tracked ? ' · tracked' : r.hasDetections ? ' · detected' : '')}</option>)}
+                </select>
+              )}
+              {run && <Button variant="ghost" icon="trash" onClick={() => removeRun(run)} title="Delete this analysis">Delete</Button>}
+              <Button icon="plus" onClick={() => { setRun(null); setStep('source'); setResult(null); setUrl(''); setFilePath(''); setDetJson(''); setDetCover(''); setMatchLabel(''); }}>New analysis</Button>
+            </>
+          }
         />
-        <div className="split" style={{ gridTemplateColumns: '260px minmax(0, 1fr)' }}>
-          <div className="col">
-            <Card title="Analyses" flush>
-              <div className="list" style={{ padding: '0 10px 12px' }}>
-                {runs.length === 0 && <p className="muted pad">None yet.</p>}
-                {runs.map((r) => (
-                  <div key={r.id} className={`run-row ${run?.id === r.id ? 'selected' : ''}`} onClick={() => openRun(r)} role="button" tabIndex={0}>
-                    <span style={{ minWidth: 0 }}>
-                      <strong style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.label || r.id}</strong>
-                      <small className="muted">{when(r.createdAt)}</small>
-                      <span className="pill-row" style={{ marginTop: 4 }}>
-                        {r.videoExists && <Badge>video</Badge>}
-                        {r.hasDetections && <Badge tone="accent">detected</Badge>}
-                        {r.tracked && <Badge tone="ok">tracked</Badge>}
-                      </span>
-                    </span>
-                    <button type="button" className="icon-btn" title="Delete" onClick={(e) => { e.stopPropagation(); removeRun(r); }}><Icon name="trash" size={15} /></button>
-                  </div>
-                ))}
-              </div>
-            </Card>
-          </div>
+        <div>
           <div>
             <Stepper step={step} reach={reach} onGo={setStep} />
             {step === 'source' && sourcePanel}
             {step === 'process' && (processPanel || sourcePanel)}
             {step === 'track' && (trackPanel || sourcePanel)}
             {step === 'review' && (reviewPanel || sourcePanel)}
+            {!run && runs.length > 0 && (
+              <Card title="Recent analyses" style={{ marginTop: 16 }}>
+                <div className="run-grid">
+                  {runs.map((r) => (
+                    <div key={r.id} className="run-row" onClick={() => openRun(r)} role="button" tabIndex={0}>
+                      <span style={{ minWidth: 0 }}>
+                        <strong style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.label || r.id}</strong>
+                        <small className="muted">{when(r.createdAt)}</small>
+                        <span className="pill-row" style={{ marginTop: 4 }}>
+                          {r.videoExists && <Badge>video</Badge>}
+                          {r.hasDetections && <Badge tone="accent">detected</Badge>}
+                          {r.tracked && <Badge tone="ok">tracked</Badge>}
+                        </span>
+                      </span>
+                      <button type="button" className="icon-btn" title="Delete" onClick={(e) => { e.stopPropagation(); removeRun(r); }}><Icon name="trash" size={15} /></button>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
           </div>
         </div>
       </div>

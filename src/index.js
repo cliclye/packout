@@ -30,6 +30,8 @@ const MEDIA_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.p
 
 // Dev-only: PACKOUT_DEBUG_PORT=9333 npm start lets test scripts drive the window over CDP.
 if (!app.isPackaged && process.env.PACKOUT_DEBUG_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.PACKOUT_DEBUG_PORT);
+// Dev-only: PACKOUT_USER_DATA=/some/dir npm start runs against a throwaway data folder instead of your real one.
+if (!app.isPackaged && process.env.PACKOUT_USER_DATA) app.setPath('userData', process.env.PACKOUT_USER_DATA);
 
 let mainWindow = null;
 
@@ -283,6 +285,8 @@ handle('ai:set-cover', (id, dataUrl) => ai.setCover(id, dataUrl));
 handle('ai:download', (id) => ai.downloadForRun(id));
 handle('ai:detect', (id) => ai.detect(id));
 handle('ai:track', (id, params) => ai.trackRun(id, params));
+handle('ai:identify-teams', (id, params) => ai.identifyTeams(id, params));
+handle('ai:detect-start', (id, params) => ai.detectStart(id, params));
 handle('ai:save-csv', (p) => ai.saveCsv(p));
 handle('ai:default-calibration', () => scout.DEFAULT_CALIBRATION);
 
