@@ -179,6 +179,7 @@ export default function Trace() {
   const [detectingStart, setDetectingStart] = useState(false);
   const [corners, setCorners] = useState(settings.fieldCalibration || DEFAULT_CAL);
   const [tracking, setTracking] = useState(false);
+  const [trackProgress, setTrackProgress] = useState(null); // { value, detail } while bumpers are checked
   const [trackError, setTrackError] = useState('');
   // the match and six teams shown on the video's score overlay (null until read)
   const [videoMatch, setVideoMatch] = useState(null);
@@ -246,6 +247,8 @@ export default function Trace() {
           patchJob('setup', (j) => (ev.type === 'log' ? { log: [...j.log, ev.message].slice(-200) } : {}));
         } else if (ev.runId && ev.runId === runIdRef.current && ev.job === 'teams' && ev.type === 'progress') {
           setAutoTeams((a) => ({ ...a, value: ev.value, detail: ev.detail || a.detail }));
+        } else if (ev.runId && ev.runId === runIdRef.current && ev.job === 'track' && ev.type === 'progress') {
+          setTrackProgress({ value: ev.value, detail: ev.detail || '' });
         } else if (ev.runId && ev.runId === runIdRef.current && (ev.job === 'download' || ev.job === 'detect')) {
           if (ev.type === 'progress') patchJob(ev.job, { value: ev.value, detail: ev.detail || '' });
           else if (ev.type === 'log') patchJob(ev.job, (j) => ({ log: [...j.log, ev.message].slice(-200) }));
@@ -414,6 +417,7 @@ export default function Trace() {
 
   const track = async (manualStarts, startOverride) => {
     setTrackError('');
+    setTrackProgress(null);
     setTracking(true);
     try {
       const start = startOverride !== undefined ? startOverride : Number(matchStart) || (await ensureStart());
@@ -435,6 +439,7 @@ export default function Trace() {
       setTrackError(e.message);
     } finally {
       setTracking(false);
+      setTrackProgress(null);
     }
   };
 
@@ -444,7 +449,7 @@ export default function Trace() {
   };
 
   const resampled = useMemo(
-    () => (result ? result.robots.map((r, i) => ({ id: `ai:${run.id}:${r.team}`, teamNumber: r.team, matchNumber: matchLabel, source: 'ai', samples: resamplePath(r.history), raw: r.history.length, color: ROBOT_COLORS[i % ROBOT_COLORS.length] })) : []),
+    () => (result ? result.robots.map((r, i) => ({ id: `ai:${run.id}:${r.team}`, teamNumber: r.team, matchNumber: matchLabel, source: 'ai', samples: resamplePath(r.history.filter((h) => !h.unconfirmed && !h.lost)), raw: r.history.length, color: ROBOT_COLORS[i % ROBOT_COLORS.length] })) : []),
     [result, matchLabel, run?.id]
   );
   // The tracker already emits one sample per video frame; replay uses them as-is so motion is smooth.
@@ -787,6 +792,7 @@ export default function Trace() {
         )}
         {!calibTouched && <div className="notice warn">The field outline is still at its default position. Drag the four yellow dots onto this video’s field corners first — tracking quality depends on it.</div>}
         {trackError && <div className="notice error">{trackError}</div>}
+        {tracking && trackProgress && <Progress value={trackProgress.value} indeterminate={!trackProgress.value} label="Checking bumper numbers" detail={trackProgress.detail} />}
         <Button variant="primary" icon="route" loading={tracking} disabled={!canTrack} onClick={() => track()}>Track robots</Button>
       </div>
     </div>
@@ -822,6 +828,19 @@ export default function Trace() {
               );
             })}
           </div>
+          {result.verify && (
+            <div className="notice" style={{ marginTop: 10 }}>
+              <strong>Bumper check:</strong> {Object.values(result.verify.checks || {}).reduce((a, b) => a + b, 0)} bumper reads through the match.{' '}
+              {result.verify.changes.length
+                ? `The tracker mixed up robots ${Math.ceil(result.verify.changes.length / 2)} time${result.verify.changes.length > 2 ? 's' : ''}; those labels were moved back to the right robot.`
+                : 'Every label stayed on its robot.'}
+              {Object.entries(result.verify.unconfirmed || {}).filter(([, s]) => s >= 1).length > 0 && (
+                <> Not confirmed after coming back into view (shown with “?” in the replay, left out of the import):{' '}
+                  {Object.entries(result.verify.unconfirmed).filter(([, s]) => s >= 1).map(([t, s]) => `${t} ${fmt(s, 0)}s`).join(', ')}.</>
+              )}
+            </div>
+          )}
+          {result.verifyError && <div className="notice warn" style={{ marginTop: 10 }}>Bumper check didn’t run, so labels may swap after robots pass close or leave the view: {result.verifyError}</div>}
           {resampled.some((r) => r.raw < 60) && <div className="notice warn" style={{ marginTop: 10 }}>One or more robots have very little data. Check the calibration and the team order, then track again.</div>}
         </Card>
         <Card title="Import">

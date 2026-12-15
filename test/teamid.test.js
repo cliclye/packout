@@ -82,6 +82,36 @@ const q10reads = { P0: [['2976', 0.9, 1], ['2976', 0.8, 2]], P1: [['955', 0.9, 1
 assert.strictEqual(T.teamsSeenOnBumpers(q10reads, ['4089', '2910', '9988', '488', '2930', '1294']), 0, 'PNW Block Party Q10 is not this video');
 assert.strictEqual(T.teamsSeenOnBumpers(q10reads, ['2976', '2522', '955', '3218', '4915', '4488']), 2);
 
+// Candidate scoring: a crop where "4488" fits well counts for 4488; junk where every number fits badly counts for nothing.
+{
+  const cands = ['2976', '2522', '955', '3218', '4915', '4488'];
+  const sc = { A: [[400, [-30, -31, -28, -29, -30, -0.1], -0.1], [404, [-30, -31, -28, -29, -30, -0.2], -0.2]], B: [[400, [-26, -30, -33, -31, -32, -34], -14]] };
+  const ev = T.scoreEvidence(['A', 'B'], cands, cands, sc, { fps: 30, startFid: 400 });
+  assert(ev.A['4488'] > 1.5, 'clear 4488 crops count');
+  assert(Object.values(ev.B).every((v) => v === 0), 'junk that fits nothing counts for nothing');
+  // a stylised 8 read as "B": the candidate is compared with the best digits-only reading
+  const ev2 = T.scoreEvidence(['C'], cands, cands, { C: [[400, [-30, -30, -30, -30, -30, -3.5], -0.8]] }, { fps: 30, startFid: 400 });
+  assert(ev2.C['4488'] > 0.5);
+}
+
+// Close passes: reads after a robot met another count less, and cannot make it "sure".
+{
+  const robots = [
+    { team: 'P0', history: [0, 1, 2, 3].map((t) => ({ time: t, x: 0.1 + t * 0.05, y: 0.5 })) },
+    { team: 'P1', history: [0, 1, 2, 3].map((t) => ({ time: t, x: 0.4 - t * 0.05, y: 0.5 })) },
+    { team: 'P2', history: [0, 1, 2, 3].map((t) => ({ time: t, x: 0.9, y: 0.1 })) },
+  ];
+  const met = T.firstEncounters(robots);
+  assert.strictEqual(met.P0, 3);
+  assert.strictEqual(met.P1, 3);
+  assert.strictEqual(met.P2, null);
+  const reads = { P0: [['2522', 0.9, 200], ['2522', 0.9, 201]], P1: [['955', 0.9, 30], ['955', 0.9, 31]] };
+  const out = T.assignAll(['P0', 'P1'], { red: ['2522', '955', '2976'], blue: ['1', '2', '3'] }, reads, { P0: { colour: 'red', conf: 1 }, P1: { colour: 'red', conf: 1 } }, { fps: 30, startFid: 0, trustUntil: { P0: 91, P1: 91 } });
+  assert.strictEqual(out.P0.team, '2522');
+  assert.strictEqual(out.P0.sure, false, 'only read after a close pass: not sure');
+  assert.strictEqual(out.P1.sure, true);
+}
+
 // Side from bumper colour of the crops.
 assert.strictEqual(T.redStartsLeftFromCrops({ P0: [0.3, 0.02], P1: [0.25, 0.05], P2: [0.2, 0.1], P3: [0.02, 0.3], P4: [0.05, 0.2], P5: [0.03, 0.25] }), true);
 assert.strictEqual(T.redStartsLeftFromCrops({}), null);
@@ -108,4 +138,38 @@ assert.ok(start && Math.abs(start.time - 5) < 0.5, `motion start ${start && star
 // Already moving when the video starts: no motion answer.
 const moving = frames.map((f, i) => f.map((p, k) => ({ x: p.x + (k === 1 ? i / fps * 0.3 : 0), y: p.y })));
 assert.strictEqual(M.fromMotion(moving, times), null);
+// Whole-match bumper check (resolveLabels / verifyIdentities)
+{
+  const path = (team, f, lostFrom = Infinity, lostTo = -Infinity) => ({
+    team,
+    history: Array.from({ length: 600 }, (_, i) => ({ time: i / 10, ...f(i / 10), lost: i / 10 >= lostFrom && i / 10 < lostTo })),
+  });
+  const parked = (x, y) => () => ({ x, y });
+  // A leaves the view from 20-30 s; when it comes back the tracker has put A's label on B's robot and B's on A's.
+  const robots = [
+    path('A', parked(0.2, 0.2), 20, 30),
+    path('B', parked(0.6, 0.6)),
+    path('C', parked(0.9, 0.1)), path('D', parked(0.9, 0.4)), path('E', parked(0.9, 0.7)), path('F', parked(0.1, 0.9)),
+  ];
+  const reads = (team, from, to) => Array.from({ length: Math.round((to - from) / 2) }, (_, k) => ({ time: from + 2 * k, team, w: 0.9 }));
+  const see = { A: [...reads('A', 1, 19), ...reads('B', 32, 58)], B: [...reads('B', 1, 19), ...reads('A', 32, 58)] };
+  const rl = T.resolveLabels(robots, see);
+  assert.strictEqual(rl.label('A', 10), 'A');
+  assert.strictEqual(rl.label('A', 40), 'B', 'label moves back to the robot its bumper shows');
+  assert.strictEqual(rl.label('B', 40), 'A');
+  assert.ok(rl.changes.every((c) => c.time === 30), 'the swap is placed where the robot came back into view');
+  // one stray read never moves a label
+  const stray = T.resolveLabels(robots, { A: [...reads('A', 1, 19), { time: 40, team: 'B', w: 0.9 }], B: reads('B', 1, 19) });
+  assert.strictEqual(stray.changes.length, 0);
+  // came back, never read again: unconfirmed, and the team's path has no line across the gap
+  const ver = T.verifyIdentities(robots, { A: reads('A', 1, 19), B: reads('B', 1, 58) });
+  const a = ver.robots.find((r) => r.team === 'A');
+  assert.ok(a.history.filter((p) => p.time >= 30).every((p) => p.unconfirmed), 'not confirmed after coming back');
+  assert.ok(a.history.filter((p) => p.time < 20).every((p) => !p.unconfirmed));
+  assert.ok(ver.unconfirmed.A > 25 && ver.unconfirmed.B === 0);
+  // read again after coming back: confirmed
+  const ok = T.verifyIdentities(robots, { A: [...reads('A', 1, 19), ...reads('A', 33, 40)], B: reads('B', 1, 58) });
+  assert.strictEqual(ok.unconfirmed.A, 0);
+}
+
 console.log('ok - team identification and match start');

@@ -188,21 +188,31 @@ if (WITH_COLOR && !TRACKER && !process.env.OFF) {
   assert(out.mean[1] < 0.13, `mean error regressed: ${out.mean[1]}`);
   assert(out.idWrong[1] < 0.37, `wrong-robot time regressed: ${out.idWrong[1]}`);
 }
-// A robot hidden for 5 s: the middle of the gap is marked lost (the replay hides it),
-// the moments right next to where it was seen are not.
+// A robot hidden for 5 s: its position for the whole gap is a guess, so all of it is
+// marked lost (not drawn, not imported). A 1 s blink is short enough to keep.
 {
   const { trackOffline } = require('../src/main/track2');
   const frames = [];
   for (let i = 0; i <= 15 * FPS; i++) {
     const t = i / FPS;
-    const hidden = t > 5 && t < 10;
+    const hidden = (t > 5 && t < 10) || (t > 12 && t < 13);
     frames.push(hidden ? [] : [Object.assign({ x: 0.2 + t * 0.02, y: 0.5, time: t, conf: 0.9, w: 0.05 })]);
   }
   const [path] = trackOffline(frames, [frames[0][0]], ['A'], 0, new Set(), { redOnLeft: false });
   const at = (t) => path.history.reduce((b, h) => (Math.abs(h.time - t) < Math.abs(b.time - t) ? h : b));
   assert.strictEqual(at(3).lost, false, 'seen: not lost');
-  assert.strictEqual(at(5.5).lost, false, 'just hidden: still shown');
+  assert.strictEqual(at(5.5).lost, true, 'just hidden for a long stretch: lost');
   assert.strictEqual(at(7.5).lost, true, 'hidden for a while: lost');
-  assert.strictEqual(at(9.7).lost, false, 'about to be seen again: shown');
+  assert.strictEqual(at(9.7).lost, true, 'about to be seen again after a long gap: still a guess');
+  assert.strictEqual(at(10.5).lost, false, 'seen again');
+  assert.strictEqual(at(12.5).lost, false, 'a 1 s blink: kept');
+}
+// Detections inside the broadcast's side-camera panels are dropped before tracking.
+{
+  const scout = require('../src/main/scout');
+  const dets = [{ x_min: 1130, x_max: 1180, y_min: 490, y_max: 537, frame_width: 1280 }, { x_min: 600, x_max: 680, y_min: 380, y_max: 460, frame_width: 1280 }];
+  const kept = scout.dropOverlayDetections(dets, { width: 1280, height: 720, overlays: [[0, 465, 1280, 720]] });
+  assert.strictEqual(kept.length, 1);
+  assert.strictEqual(scout.dropOverlayDetections(dets, { width: 1280, height: 720, overlays: [] }).length, 2);
 }
 console.log('ok');

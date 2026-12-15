@@ -489,6 +489,13 @@ async function detect(id) {
   // The detector measures bumper colours while it has each frame in memory;
   // the separate pass over the video is only needed for older detector output.
   if (!hasFeatures) await addAppearance(id, output);
+  // Bumper text for the identity check, while we're at it: Track robots then only re-scores it.
+  try {
+    await ensureBumperText(id, (v) => emit({ runId: id, job: 'detect', type: 'progress', value: v, detail: 'Finding bumper numbers (for checking which robot is which)' }));
+  } catch (e) {
+    if (/Cancelled/.test(e.message)) throw e;
+    emit({ runId: id, job: 'detect', type: 'log', message: `Bumper numbers will be found when you track: ${e.message}` });
+  }
   return getRun(id);
 }
 
@@ -585,6 +592,7 @@ async function matchFromVideo(id) {
 }
 
 async function detectStart(id, { calibration } = {}) {
+  await ensureLayout(id);
   const run = getRun(id);
   const detections = loadDetections(id);
   const fps = detections[0]?.frame_fps || 30;
@@ -608,6 +616,7 @@ async function identifyTeams(id, params) {
   const run = getRun(id);
   if (!run.videoExists) throw new Error('Identifying teams needs the match video.');
   if ((await envMissing()).length) throw new Error('The AI environment is not set up yet.');
+  await ensureLayout(id);
   const { calibration, schedule = [], slots = [] } = params;
   let redOnLeft = params.redOnLeft !== false;
   const progress = (value, detail) => emit({ runId: id, job: 'teams', type: 'progress', value, detail });
@@ -658,9 +667,20 @@ async function identifyTeams(id, params) {
   const overlayFrames = [0.05, 0.25, 0.45, 0.65, 0.85].map((q) => span[Math.floor(q * (span.length - 1))]).filter(Boolean);
   // every detection of each robot in its first seconds (identity is most reliable before robots cross)
   const early = teamid.collectTrackBoxes({ robots: result.robots.map((r) => ({ team: r.team, history: r.history.filter((h) => h.time <= (result.startTime || 0) + 12) })) }, frames, frameTimes, { perTrack: 100000, redOnLeft: trackedRedOnLeft });
+  // The six numbers in play, when already known, so the reader can score each against every crop.
+  let candidates = [];
+  try {
+    const vm = await matchFromVideo(id);
+    if (vm.ok) candidates = [...vm.teams.red, ...vm.teams.blue];
+  } catch { /* the reader reads the overlay itself */ }
+  if (!candidates.length) {
+    const typed = slots.map((s) => String(s || '').trim()).filter((s) => /^\d{1,5}$/.test(s));
+    if (typed.length === 6) candidates = typed;
+  }
   const job = {
     video: run.videoPath,
     read_video: readVideo,
+    candidates,
     frame_width: detections[0]?.frame_width || null,
     colour_frames: Math.round(3 * (detections[0]?.frame_fps || 30)),
     thumbs_dir: runDir(id),
@@ -741,7 +761,16 @@ async function identifyTeams(id, params) {
     else if (read.colours && read.colours[p]) colours[p] = read.colours[p];
     reads[p] = (read.reads?.[p] || []).filter((x) => !(c && c.cut != null && x[2] != null && x[2] >= c.cut));
   }
-  const assigned = teamid.assignAll(placeholders, alliances, reads, colours, { fps, startFid });
+  const scores = {};
+  for (const p of placeholders) {
+    const cut = colours[p] && colours[p].cut;
+    scores[p] = (read.scores?.[p] || []).filter((x) => !(cut != null && x[0] >= cut));
+  }
+  // Reads after a robot's first close pass by another robot may belong to the other one.
+  const t0 = result.startTime || 0;
+  const met = teamid.firstEncounters(result.robots, { from: t0 + 0.3, to: t0 + 12 });
+  const trustUntil = Object.fromEntries(placeholders.map((p) => [p, met[p] == null ? null : Math.round(met[p] * fps) + 1]));
+  const assigned = teamid.assignAll(placeholders, alliances, reads, colours, { fps, startFid, scores, candidates: read.candidates || [], trustUntil });
   // Two tracks on one robot: neither slot can be trusted until the user checks the photos.
   const duplicates = teamid.duplicateStarts(early);
   for (const pair of duplicates) for (const p of pair) if (assigned[p]) assigned[p].sure = false;
@@ -777,13 +806,132 @@ async function identifyTeams(id, params) {
 function loadDetections(id) {
   const file = path.join(runDir(id), 'output.json');
   if (!fs.existsSync(file)) throw new Error('No detections yet — run detection first.');
-  return JSON.parse(fs.readFileSync(file, 'utf8'));
+  const all = JSON.parse(fs.readFileSync(file, 'utf8'));
+  return scout.dropOverlayDetections(all, readRun(id)?.layout);
+}
+
+/** Finds the video's picture-in-picture panels once (about a second) and saves them on the run. */
+async function ensureLayout(id) {
+  const run = readRun(id);
+  if (!run || run.layout !== undefined) return run && run.layout;
+  const decorated = getRun(id);
+  if (!decorated.videoExists || (await envMissing()).length) return null;
+  const out = path.join(runDir(id), 'layout.json');
+  const res = await runProcess(venvPython(), [resourcePath('ai', 'layout.py'), '--video', decorated.videoPath, '--output', out], { cwd: runDir(id), env: richEnv({}), onStart: track });
+  if (wasCancelled()) throw new Error('Cancelled');
+  if (res.code !== 0 || !fs.existsSync(out)) return null;
+  const layout = JSON.parse(fs.readFileSync(out, 'utf8'));
+  updateRun(id, { layout });
+  return layout;
 }
 
 /**
  * @param params { teams: string[6], calibration, matchStart, teleopStart, redOnLeft, manualStarts }
  */
-function trackRun(id, params) {
+// Bumper numbers are checked in one frame out of every BUMPER_EVERY.
+const BUMPER_EVERY = 10;
+
+/** Every robot box in one frame of each BUMPER_EVERY, as [frame id, x0, y0, x1, y1] (rounded like teamid.collectTrackBoxes). */
+function bumperBoxes(detections) {
+  const first = new Map();
+  for (const d of detections) {
+    const b = Math.floor((d.frame_id - 1) / BUMPER_EVERY);
+    if (!first.has(b) || d.frame_id < first.get(b)) first.set(b, d.frame_id);
+  }
+  const keep = new Set(first.values());
+  return detections
+    .filter((d) => keep.has(d.frame_id))
+    .map((d) => [d.frame_id, Math.round(d.x_min), Math.round(d.y_min), Math.round(d.x_max), Math.round(d.y_max)])
+    .sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Finds the bumper text of every detected robot (one frame in ten) and saves it with the
+ * run. This is the slow part of checking identities and depends only on the detections,
+ * so it runs once per video (at the end of detection); tracking again only re-scores it.
+ */
+async function ensureBumperText(id, onProgress = () => {}) {
+  const dir = runDir(id);
+  const file = path.join(dir, 'bumper-text.npz');
+  const metaFile = path.join(dir, 'bumper-text.json');
+  await ensureLayout(id).catch(() => null);
+  const detectedAt = fs.statSync(path.join(dir, 'output.json')).mtimeMs;
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    if (meta.version === 1 && meta.detectedAt === detectedAt && fs.existsSync(file)) return meta;
+  } catch { /* not prepared yet */ }
+  const run = getRun(id);
+  const detections = loadDetections(id);
+  const boxes = bumperBoxes(detections);
+  const jobFile = path.join(dir, 'bumper-text-job.json');
+  writeFileAtomic(jobFile, JSON.stringify({ mode: 'prepare', video: run.videoPath, frame_width: detections[0]?.frame_width || null, boxes }));
+  fs.rmSync(file, { force: true });
+  const res = await runProcess(venvPython(), [resourcePath('ai', 'teamreader.py'), '--job', jobFile, '--output', file, '--models', ocrDir()], {
+    cwd: dir,
+    env: richEnv({}),
+    onStart: track,
+    onLine: (line) => {
+      const m = /^PROGRESS (\d+) (\d+)/.exec(line);
+      if (m) onProgress(Math.min(1, +m[1] / Math.max(1, +m[2])));
+    },
+  });
+  if (wasCancelled()) throw new Error('Cancelled');
+  if (res.code !== 0 || !fs.existsSync(file)) throw new Error('Could not find bumper numbers: ' + res.tail.split('\n').slice(-2).join(' '));
+  const meta = { version: 1, detectedAt, boxes };
+  writeFileAtomic(metaFile, JSON.stringify(meta));
+  return meta;
+}
+
+/** How well each of the six team numbers fits each saved bumper text (cached per set of teams). */
+async function scoreBumperText(id, teams) {
+  const dir = runDir(id);
+  const candidates = teams.map(String).sort();
+  const outFile = path.join(dir, `bumper-scores-${candidates.join('-')}.json`);
+  const textFile = path.join(dir, 'bumper-text.npz');
+  if (fs.existsSync(outFile) && fs.statSync(outFile).mtimeMs >= fs.statSync(textFile).mtimeMs) return JSON.parse(fs.readFileSync(outFile, 'utf8'));
+  const jobFile = path.join(dir, 'bumper-scores-job.json');
+  writeFileAtomic(jobFile, JSON.stringify({ mode: 'score', regions: textFile, candidates }));
+  const res = await runProcess(venvPython(), [resourcePath('ai', 'teamreader.py'), '--job', jobFile, '--output', outFile, '--models', ocrDir()], { cwd: dir, env: richEnv({}), onStart: track });
+  if (wasCancelled()) throw new Error('Cancelled');
+  if (res.code !== 0 || !fs.existsSync(outFile)) throw new Error('Could not read bumper numbers: ' + res.tail.split('\n').slice(-2).join(' '));
+  return JSON.parse(fs.readFileSync(outFile, 'utf8'));
+}
+
+/**
+ * Re-checks that each label stayed on its robot through the whole match from bumper
+ * numbers (teamid.verifyIdentities). Uses the bumper text saved for the video, so
+ * tracking again is quick.
+ */
+async function verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft }) {
+  const progress = (value, detail) => emit({ runId: id, job: 'track', type: 'progress', value, detail });
+  const meta = await ensureBumperText(id, (v) => progress(v * 0.9, 'Finding bumper numbers in the video (once per video)'));
+  progress(0.9, 'Checking every robot\'s bumper number through the match');
+  const sc = await scoreBumperText(id, teams);
+  const key = (b) => b.join(',');
+  const byBox = new Map();
+  for (const [k, lls, free] of sc.scores) {
+    const kk = key(meta.boxes[k]);
+    if (!byBox.has(kk)) byBox.set(kk, []);
+    byBox.get(kk).push([lls, free]);
+  }
+  const scores = {};
+  for (const t of teamid.collectTrackBoxes(result, frames, frameTimes, { perTrack: 1e6, redOnLeft })) {
+    scores[t.id] = [];
+    for (const b of t.boxes) for (const [lls, free] of byBox.get(key(b)) || []) scores[t.id].push([b[0], lls, free]);
+  }
+  const C = sc.candidates;
+  const fps = detectionFps(id);
+  const see = Object.fromEntries(result.robots.map((r) => [r.team, teamid.sightings(r.team, C, C, scores, { fps })]));
+  return teamid.verifyIdentities(result.robots, see);
+}
+
+function detectionFps(id) {
+  const d = loadDetections(id);
+  return (d[0] && d[0].frame_fps) || 30;
+}
+
+async function trackRun(id, params) {
+  await ensureLayout(id).catch(() => null);
   const { teams, calibration, teleopStart = 0, matchStart = 0, redOnLeft = true, manualStarts = null } = params;
   const detections = loadDetections(id);
   const { frames, autoFrames, frameTimes } = scout.extractFrames(detections, calibration || scout.DEFAULT_CALIBRATION, Number(teleopStart) || 0);
@@ -796,8 +944,29 @@ function trackRun(id, params) {
       startTime: Number(matchStart) > 0 ? Math.max(0, Number(matchStart) - 1) : 0,
     });
     const autoFrameCount = autoFrames.size;
+    // Bumper numbers through the whole match keep each label on its own robot, also
+    // after it leaves the view and comes back.
+    let verify = null;
+    let verifyError = null;
+    const sixTeams = teams.length === 6 && teams.every((t) => /^\d{1,5}$/.test(String(t).trim())) && new Set(teams.map(String)).size === 6;
+    if (params.verify !== false && sixTeams) {
+      try {
+        verify = await verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft });
+        result.robots = verify.robots;
+      } catch (e) {
+        if (/Cancelled/.test(e.message)) throw e;
+        verifyError = e.message;
+      }
+    }
     updateRun(id, { tracked: { at: new Date().toISOString(), teams, startPercent: result.startPercent, autoStartFound: result.autoStartFound } });
-    return { ok: true, ...result, frameCount: frames.length, autoFrameCount };
+    return {
+      ok: true,
+      ...result,
+      frameCount: frames.length,
+      autoFrameCount,
+      verify: verify ? { changes: verify.changes, unconfirmed: verify.unconfirmed, checks: verify.checks } : null,
+      verifyError,
+    };
   } catch (e) {
     if (e.code === 'NO_START_FRAME') {
       return { ok: false, needsManualStart: true, message: e.message, leftShows: e.leftShows, rightShows: e.rightShows, amountShows: e.amountShows, frameCount: frames.length };

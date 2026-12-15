@@ -35,7 +35,7 @@ const DEFAULTS = {
   colourVeto: 1e6,     // cost of a clearly red robot taking a clearly blue box (or the reverse); 0 = off
   colourClear: 0.08,   // |red - blue| a colour signature needs to count as clearly one alliance
   colourLock: 10,      // clear sightings (net, one colour over the other) that fix a robot's alliance for good
-  lostAfter: 1.5,      // seconds unseen (on both sides) before the replay stops showing a guessed position
+  lostAfter: 1.5,      // a robot unseen longer than this: its position in between is unknown (not drawn, not imported)
 };
 
 /** One independent position/velocity filter (u and v do not interact). */
@@ -324,11 +324,12 @@ function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft, lostAf
   // times the robot was actually seen, to mark stretches where it was not seen for a while
   const seen = L.filter((e) => e.measured).map((e) => e.time);
   let si = 0;
+  // length of the unseen stretch a moment falls in (0 when the robot is seen around then)
   const unseenFor = (time) => {
     while (si + 1 < seen.length && seen[si + 1] <= time) si++;
     const before = seen[si] <= time ? time - seen[si] : Infinity;
     const after = si + 1 < seen.length ? seen[si + 1] - time : seen[si] >= time ? seen[si] - time : Infinity;
-    return Math.min(before, after);
+    return before + after;
   };
 
   const out = [];
@@ -354,7 +355,7 @@ function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft, lostAf
       y: redOnLeft ? 1 - y : y,
       time: Math.round(time * 1e4) / 1e4,
       est: !near,
-      // hidden long enough that the position is a guess: the replay does not draw it
+      // inside a stretch where the robot went unseen too long: the position is a guess, so it isn't drawn
       lost: unseenFor(time) > lostAfter,
     });
   }

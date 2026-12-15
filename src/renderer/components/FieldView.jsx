@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import fieldSrc from '../assets/field.png';
 import { displayPoint } from '../../shared/fieldProjection';
-import { buildHeatGrid, startedLeft } from '../../shared/pathData';
+import { buildHeatGrid, isGap, startedLeft } from '../../shared/pathData';
 
 const FIELD_ASPECT = 1658 / 806;
 
@@ -141,6 +141,8 @@ export default function FieldView({ runs = [], filter = 'both', mode = 'paths', 
       for (let i = 1; i < samples.length; i++) {
         const a = samples[i - 1];
         const b = samples[i];
+        // a gap in the path, a hidden robot's guessed position, or a tracking glitch: don't draw a line across it
+        if (a.lost || b.lost || isGap(a, b)) continue;
         if (filter === 'auto' && !(a.isAuto && b.isAuto)) continue;
         if (filter === 'tele' && (a.isAuto || b.isAuto)) continue;
         const [x1, y1] = px(a);

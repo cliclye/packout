@@ -9,6 +9,19 @@
 // Visualization.MIN_DIST / TIME_STEP
 const MIN_DIST = 0.0089;
 const TIME_STEP = 0.167;
+// Samples further apart than this in time are a gap (robot hidden or not confirmed): no line is drawn across it.
+const MAX_GAP = 0.5;
+const FIELD_SIZE_M = { x: 16.54, y: 8.07 };
+// Faster than any robot drives: a tracking glitch, not movement.
+const MAX_SPEED = 8;
+
+/** True when the path should not be drawn (or measured) from a to b: a gap in time, or an impossible jump. */
+function isGap(a, b) {
+  const dt = b.time - a.time;
+  if (dt > MAX_GAP) return true;
+  const d = Math.hypot((b.x - a.x) * FIELD_SIZE_M.x, (b.y - a.y) * FIELD_SIZE_M.y);
+  return d > MAX_SPEED * Math.max(dt, 1 / 30);
+}
 
 function distance(a, b) {
   // y spans half the physical distance of x (see Point.distanceTo in AIScout)
@@ -55,13 +68,22 @@ function parsePathCsv(text) {
 function resamplePath(samples, { minDist = MIN_DIST, step = TIME_STEP } = {}) {
   const out = [];
   let currentTime = 0;
+  let prevTime = -Infinity;
   for (const s of samples) {
+    const gap = s.time - prevTime > MAX_GAP;
+    prevTime = s.time;
     if (!out.length) {
       currentTime = s.time;
       out.push({ isAuto: s.isAuto, x: s.x, y: s.y, time: s.time });
       continue;
     }
     const last = out[out.length - 1];
+    if (gap) {
+      // nothing known in between: restart here instead of drawing a straight line across
+      out.push({ isAuto: s.isAuto, x: s.x, y: s.y, time: s.time });
+      currentTime = s.time + step;
+      continue;
+    }
     if (distance(s, last) < minDist) continue;
     const span = s.time - last.time;
     while (currentTime < s.time) {
@@ -131,4 +153,4 @@ function buildHeatGrid(runs, filter, w = 200, h = 120, radius = 6) {
   return { w, h, data: out, max };
 }
 
-module.exports = { MIN_DIST, TIME_STEP, parsePathCsv, resamplePath, startedLeft, buildHeatGrid, distance };
+module.exports = { MIN_DIST, TIME_STEP, MAX_GAP, isGap, parsePathCsv, resamplePath, startedLeft, buildHeatGrid, distance };

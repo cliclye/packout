@@ -487,8 +487,24 @@ function historyToCsv(history) {
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Drops detections inside the broadcast's picture-in-picture panels (side
+ * cameras along the bottom): the field calibration reaches under them, so a
+ * robot or sign shown in a side camera would otherwise be tracked as a robot.
+ */
+function dropOverlayDetections(detections, layout) {
+  if (!layout || !layout.overlays || !layout.overlays.length || !detections.length) return detections;
+  const k = (detections[0].frame_width || layout.width) / layout.width;
+  const boxes = layout.overlays.map(([x0, y0, x1, y1]) => [x0 * k, y0 * k, x1 * k, y1 * k]);
+  return detections.filter((d) => {
+    const cx = (d.x_min + d.x_max) / 2;
+    const cy = (d.y_min + d.y_max) / 2;
+    return !boxes.some(([x0, y0, x1, y1]) => cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1);
+  });
+}
+
 module.exports = {
   Point, Line, hungarian, estimateXcoord, estimateYcoord,
   DEFAULT_CALIBRATION, parseCalibrationText, serializeCalibration, validateCalibration,
-  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW, AUTO_SECONDS,
+  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW, AUTO_SECONDS, dropOverlayDetections,
 };

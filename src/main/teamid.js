@@ -256,7 +256,7 @@ function readSupports(text, team) {
  * Reads soon after tracking starts count most: the tracker can swap two robots
  * that cross, so a read from later on may belong to the other one.
  */
-function evidence(robots, teams, reads, { fps = 30, startFid = 0, halfLifeSec = 4, minConf = 0.3 } = {}) {
+function evidence(robots, teams, reads, { fps = 30, startFid = 0, halfLifeSec = 4, minConf = 0.3, trustUntil = null, lateWeight = 0.3 } = {}) {
   const ev = {};
   for (const r of robots) {
     ev[r] = Object.fromEntries(teams.map((t) => [String(t), 0]));
@@ -265,10 +265,316 @@ function evidence(robots, teams, reads, { fps = 30, startFid = 0, halfLifeSec = 
       const m = matchRead(text, teams);
       if (!m) continue;
       const age = fid != null ? Math.max(0, (fid - startFid) / fps) : 0;
-      ev[r][m.team] += m.weight * conf * Math.pow(0.5, age / halfLifeSec);
+      ev[r][m.team] += m.weight * conf * Math.pow(0.5, age / halfLifeSec) * trust(trustUntil, r, fid, lateWeight);
     }
   }
   return ev;
+}
+
+/**
+ * Evidence per robot from the reader's direct scoring of each known team number
+ * against every bumper crop: scores = { robot: [[frameId, [logLik per candidate], freeLogLik], ...] }.
+ * A crop supports a team when that number fits well in absolute terms, is
+ * (nearly) as likely as any number the model could read there (`free` is the
+ * best digits-only reading), and is clearly more likely than the other teams. Each
+ * frame counts once (its best crop), recent-to-start frames count most.
+ */
+function scoreEvidence(robots, teams, candidates, scores, { fps = 30, startFid = 0, halfLifeSec = 4, slack = 3, minShare = 0.6, floor = -10, trustUntil = null, lateWeight = 0.3 } = {}) {
+  const ev = {};
+  const idx = teams.map((t) => candidates.indexOf(String(t)));
+  for (const r of robots) {
+    ev[r] = Object.fromEntries(teams.map((t) => [String(t), 0]));
+    const perFrame = new Map();
+    for (const [fid, lls, free] of (scores && scores[r]) || []) {
+      const vals = idx.map((i) => (i >= 0 ? lls[i] : -Infinity));
+      const top = Math.max(...vals);
+      // every number fits badly: not a team number (a logo, a light, part of the robot)
+      if (!(top > -Infinity) || top < floor) continue;
+      const z = vals.reduce((a, v) => a + Math.exp(v - top), 0);
+      const best = perFrame.get(fid) || teams.map(() => 0);
+      vals.forEach((v, k) => {
+        const share = Math.exp(v - top) / z; // among the six numbers
+        const plausible = 1 / (1 + Math.exp(-(v - free + slack))); // vs the model's own best reading
+        const w = share >= minShare ? share * plausible : 0;
+        if (w > best[k]) best[k] = w;
+      });
+      perFrame.set(fid, best);
+    }
+    for (const [fid, ws] of perFrame) {
+      const age = Math.max(0, (fid - startFid) / fps);
+      const decay = Math.pow(0.5, age / halfLifeSec) * trust(trustUntil, r, fid, lateWeight);
+      ws.forEach((w, k) => { ev[r][String(teams[k])] += w * decay; });
+    }
+  }
+  return ev;
+}
+
+/** Weight of a read: full until the robot's first close pass by another robot, `late` after it. */
+function trust(trustUntil, robot, fid, late) {
+  if (!trustUntil || fid == null) return 1;
+  const until = trustUntil[robot];
+  return until == null || fid <= until ? 1 : late;
+}
+
+/**
+ * When each robot first came close enough to another for the tracker to mix
+ * them up: after that, its bumper reads may be the other robot's.
+ * @param robots [{ team, history: [{ time, x, y }] }] (x, y as field fractions)
+ * @returns { team: time | null }
+ */
+function firstEncounters(robots, { minM = 0.75, from = -Infinity, to = Infinity, step = 0.1, field = { x: 16.54, y: 8.07 } } = {}) {
+  const at = robots.map((r) => {
+    const m = new Map();
+    for (const h of r.history || []) if (h.time >= from && h.time <= to) m.set(Math.round(h.time / step), h);
+    return m;
+  });
+  const out = Object.fromEntries(robots.map((r) => [r.team, null]));
+  const bins = [...new Set(at.flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
+  for (const b of bins) {
+    for (let i = 0; i < robots.length; i++) {
+      const p = at[i].get(b);
+      if (!p) continue;
+      for (let j = i + 1; j < robots.length; j++) {
+        const q = at[j].get(b);
+        if (!q) continue;
+        if (Math.hypot((p.x - q.x) * field.x, (p.y - q.y) * field.y) < minM) {
+          if (out[robots[i].team] == null) out[robots[i].team] = p.time;
+          if (out[robots[j].team] == null) out[robots[j].team] = q.time;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Bumper-number sightings per robot: one per frame where a team number clearly
+ * fits (see scoreEvidence), as { time, team, w }.
+ */
+function sightings(robot, teams, candidates, scores, { fps = 30, slack = 3, minShare = 0.6, floor = -10, minW = 0.3 } = {}) {
+  const idx = teams.map((t) => candidates.indexOf(String(t)));
+  const perFrame = new Map();
+  for (const [fid, lls, free] of (scores && scores[robot]) || []) {
+    const vals = idx.map((i) => (i >= 0 ? lls[i] : -Infinity));
+    const top = Math.max(...vals);
+    if (!(top > -Infinity) || top < floor) continue;
+    const z = vals.reduce((a, v) => a + Math.exp(v - top), 0);
+    const k = vals.indexOf(top);
+    const share = 1 / z;
+    const w = share >= minShare ? share / (1 + Math.exp(-(top - free + slack))) : 0;
+    if (w >= minW && w > (perFrame.get(fid)?.w || 0)) perFrame.set(fid, { time: (fid - 1) / fps, team: String(teams[k]), w });
+  }
+  return [...perFrame.values()].sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Close passes between robots over the whole match, as events { time, end, a, b }
+ * (indexes into robots). Consecutive close moments of one pair are one event.
+ */
+function closePasses(robots, { minM = 0.75, step = 0.1, gap = 1, field = { x: 16.54, y: 8.07 } } = {}) {
+  const at = robots.map((r) => {
+    const m = new Map();
+    for (const h of r.history || []) m.set(Math.round(h.time / step), h);
+    return m;
+  });
+  const bins = [...new Set(at.flatMap((m) => [...m.keys()]))].sort((x, y) => x - y);
+  const open = new Map();
+  const events = [];
+  for (const b of bins) {
+    for (let i = 0; i < robots.length; i++) {
+      const p = at[i].get(b);
+      if (!p) continue;
+      for (let j = i + 1; j < robots.length; j++) {
+        const q = at[j].get(b);
+        if (!q || Math.hypot((p.x - q.x) * field.x, (p.y - q.y) * field.y) >= minM) continue;
+        const key = i + ':' + j;
+        const ev = open.get(key);
+        if (ev && b * step - ev.end <= gap) ev.end = b * step;
+        else {
+          const e = { time: b * step, end: b * step, a: i, b: j };
+          events.push(e);
+          open.set(key, e);
+        }
+      }
+    }
+  }
+  return events.sort((x, y) => x.time - y.time);
+}
+
+/** Moments a track is seen again after being lost (hidden longer than the tracker trusts). */
+function reentries(history) {
+  const out = [];
+  for (let i = 1; i < history.length; i++) if (history[i - 1].lost && !history[i].lost) out.push(history[i].time);
+  return out;
+}
+
+/**
+ * The most consistent labelling of the tracks over the whole match. At every
+ * moment the six tracks carry the six teams (never one team twice). Two labels
+ * may swap where their robots pass close, or where one robot comes back into
+ * view after being lost, at a cost of `switchCost`; anywhere else at `anyCost`.
+ * Every bumper sighting adds its weight when it agrees with its track's label
+ * and subtracts it when it doesn't. The best total is found exactly (Viterbi
+ * over the 720 orderings), so a single stray read never moves a label, and a
+ * robot followed by two tracks can't make labels flip back and forth.
+ *
+ * @param robots [{ team: trackId, history: [{ time, x, y, lost }] }], team = starting label
+ * @param see    { trackId: [{ time, team, w }] }
+ * @returns { changes: [{ time, track, from, to, swappedWith }], label(trackId, time), segments: { team: [{ track, from, to }] } }
+ */
+function resolveLabels(robots, see, { switchCost = 2, anyCost = 6, ...opts } = {}) {
+  const ids = robots.map((r) => r.team);
+  const n = ids.length;
+  const teams = ids.map(String);
+  const perms = [...permutations([...Array(n).keys()], n)];
+  const index = new Map(perms.map((p, i) => [p.join(','), i]));
+  const pairs = [];
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) pairs.push([i, j]);
+  const pairOf = (a, b) => pairs.findIndex(([i, j]) => (i === a && j === b) || (i === b && j === a));
+  const swapTo = perms.map((p) => pairs.map(([i, j]) => {
+    const q = p.slice();
+    [q[i], q[j]] = [q[j], q[i]];
+    return index.get(q.join(','));
+  }));
+  const all = pairs.map((_, k) => k);
+  // events in time order: places a swap is plausible, and sightings
+  const events = [];
+  for (const e of closePasses(robots, opts)) {
+    for (let t = e.time; t < e.end; t += 1) events.push({ time: t, swap: [pairOf(e.a, e.b)], cost: switchCost });
+    events.push({ time: e.end, swap: [pairOf(e.a, e.b)], cost: switchCost });
+  }
+  robots.forEach((r, k) => {
+    const mine = pairs.map(([i, j], p) => (i === k || j === k ? p : -1)).filter((p) => p >= 0);
+    for (const t of reentries(r.history || [])) events.push({ time: t, swap: mine, cost: switchCost });
+  });
+  robots.forEach((r, k) => {
+    for (const s of see[r.team] || []) {
+      const ti = teams.indexOf(String(s.team));
+      if (ti >= 0) events.push({ time: s.time, obs: { k, ti, w: s.w } });
+    }
+  });
+  events.sort((a, b) => a.time - b.time || (b.swap ? 1 : 0) - (a.swap ? 1 : 0));
+  const S = perms.length;
+  let score = new Float64Array(S).fill(-Infinity);
+  score[index.get([...Array(n).keys()].join(','))] = 0;
+  const steps = []; // one per swap step: { time, back } (back[s] = ordering before, or -1)
+  const relax = (time, swaps, cost) => {
+    const next = Float64Array.from(score);
+    const back = new Int32Array(S).fill(-1);
+    for (let s2 = 0; s2 < S; s2++) {
+      for (const p of swaps) {
+        const s1 = swapTo[s2][p];
+        if (score[s1] - cost > next[s2]) {
+          next[s2] = score[s1] - cost;
+          back[s2] = s1;
+        }
+      }
+    }
+    score = next;
+    steps.push({ time, back });
+  };
+  for (const ev of events) {
+    if (ev.swap) relax(ev.time, ev.swap, ev.cost);
+    else {
+      relax(ev.time, all, anyCost);
+      const { k, ti, w } = ev.obs;
+      for (let s2 = 0; s2 < S; s2++) score[s2] += perms[s2][k] === ti ? w : -w;
+    }
+  }
+  let cur = 0;
+  for (let s2 = 1; s2 < S; s2++) if (score[s2] > score[cur]) cur = s2;
+  const timeline = [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const prev = steps[i].back[cur];
+    if (prev >= 0) {
+      timeline.push({ time: steps[i].time, from: perms[prev], to: perms[cur] });
+      cur = prev;
+    }
+  }
+  timeline.reverse();
+  const line = Object.fromEntries(ids.map((t, k) => [t, [{ from: -Infinity, team: teams[k] }]]));
+  const changes = [];
+  for (const { time, from, to } of timeline) {
+    const moved = [...Array(n).keys()].filter((k) => from[k] !== to[k]);
+    for (const k of moved) {
+      line[ids[k]].push({ from: time, team: teams[to[k]] });
+      const other = moved.find((o) => o !== k && to[o] === from[k]);
+      changes.push({ time: Math.round(time * 10) / 10, track: ids[k], from: teams[from[k]], to: teams[to[k]], swappedWith: other !== undefined ? ids[other] : null });
+    }
+  }
+  const label = (t, time) => {
+    let team = line[t][0].team;
+    for (const seg of line[t]) if (seg.from <= time) team = seg.team;
+    return team;
+  };
+  const segments = {};
+  for (const t of ids) {
+    line[t].forEach((seg, i) => {
+      (segments[seg.team] = segments[seg.team] || []).push({ track: t, from: seg.from, to: i + 1 < line[t].length ? line[t][i + 1].from : Infinity });
+    });
+  }
+  return { changes, label, segments };
+}
+
+/**
+ * Re-checks every robot's identity over the whole match from bumper numbers and
+ * rebuilds each team's path from the tracks that actually followed it.
+ *
+ * - Labels move between tracks only where the bumper reads show it (see
+ *   resolveLabels): where robots passed close, or where one came back into view.
+ * - A stretch after a robot came back into view with no bumper read on it is
+ *   "unconfirmed": nothing proves the label is still on the right robot.
+ *
+ * @param robots tracker output, robot.team = the team each track started as
+ * @param see    { team: [{ time, team, w }] } sightings per track (sightings())
+ * @returns { robots: [{ team, history: [...points, unconfirmed?] }], changes, unconfirmed: { team: seconds }, checks: { team: count } }
+ */
+function verifyIdentities(robots, see) {
+  const rl = resolveLabels(robots, see);
+  const byTrack = Object.fromEntries(robots.map((r) => [r.team, r.history || []]));
+  // per track: stretches between coming back into view and the next loss (or the end)
+  const stretches = (track) => {
+    const h = byTrack[track];
+    const out = [];
+    for (let i = 1; i < h.length; i++) {
+      if (!(h[i - 1].lost && !h[i].lost)) continue;
+      let j = i;
+      while (j + 1 < h.length && !h[j + 1].lost) j++;
+      out.push({ from: h[i].time, to: h[j].time });
+    }
+    return out;
+  };
+  const out = [];
+  const unconfirmed = {};
+  const checks = {};
+  for (const r of robots) {
+    const team = String(r.team);
+    const segs = (rl.segments[team] || []).slice().sort((a, b) => a.from - b.from);
+    const history = [];
+    let secs = 0;
+    for (const seg of segs) {
+      const pts = byTrack[seg.track].filter((p) => p.time >= seg.from && p.time < seg.to);
+      if (!pts.length) continue;
+      // reads of this team on this track inside the segment
+      const reads = (see[seg.track] || []).filter((x) => x.team === team && x.time >= seg.from && x.time < seg.to).map((x) => x.time);
+      checks[team] = (checks[team] || 0) + reads.length;
+      const open = stretches(seg.track).filter((st) => st.to >= seg.from && st.from < seg.to && !reads.some((t) => t >= st.from && t <= st.to));
+      pts.forEach((p, i) => {
+        const q = { ...p };
+        // The label moved to another track here; the exact moment is uncertain and the two
+        // tracks can be apart, so leave a short gap rather than drawing a line between them.
+        if (history.length && p.time < seg.from + 0.6) q.lost = true;
+        if (open.some((st) => p.time >= st.from && p.time <= st.to)) {
+          q.unconfirmed = true;
+          if (!p.lost && i + 1 < pts.length) secs += pts[i + 1].time - p.time;
+        }
+        history.push(q);
+      });
+    }
+    unconfirmed[team] = Math.round(secs * 10) / 10;
+    out.push({ team: r.team, history });
+  }
+  return { robots: out, changes: rl.changes, unconfirmed, checks };
 }
 
 /** One frame's bumper colour from its [red, blue] vivid-pixel fractions, or null when unclear. */
@@ -336,7 +642,19 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
   const red = alliances.red.map(String);
   const blue = alliances.blue.map(String);
   const teams = [...red, ...blue];
-  const ev = evidence(robots, teams, reads, opts);
+  const gather = (o) => {
+    const e = evidence(robots, teams, reads, o);
+    if (o.scores && o.candidates && o.candidates.length) {
+      const sev = scoreEvidence(robots, teams, o.candidates.map(String), o.scores, o);
+      const k = o.scoreWeight ?? 1;
+      for (const r of robots) for (const t of teams) e[r][t] += k * sev[r][t];
+    }
+    return e;
+  };
+  const ev = gather(opts);
+  // "sure" only counts reads from before the robot's first close pass by another
+  // robot: after it, the tracker may be following the other one
+  const evSure = opts.trustUntil ? gather({ ...opts, lateWeight: 0 }) : ev;
   const info = (r) => {
     const c = colours && colours[r];
     if (!c) return { colour: null, conf: 0 };
@@ -357,8 +675,8 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
   const out = {};
   robots.forEach((r, i) => {
     const team = best ? best.perm[i] : null;
-    const own = team ? ev[r][team] : 0;
-    const other = Math.max(0, ...teams.filter((t) => t !== team).map((t) => ev[r][t]));
+    const own = team ? evSure[r][team] : 0;
+    const other = Math.max(0, ...teams.filter((t) => t !== team).map((t) => evSure[r][t]));
     out[r] = {
       team,
       alliance: team ? (red.includes(team) ? 'red' : 'blue') : colourOf(r),
@@ -403,4 +721,4 @@ function assignSide(robots, teams, reads, opts = {}) {
   return res;
 }
 
-module.exports = { teamsSeenOnBumpers, frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };
+module.exports = { verifyIdentities, resolveLabels, reentries, sightings, closePasses, firstEncounters, scoreEvidence, teamsSeenOnBumpers, frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };

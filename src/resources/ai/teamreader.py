@@ -60,12 +60,38 @@ def fail(message, code=2):
     sys.exit(code)
 
 
+# The text detector is ~7x faster on a GPU (Apple MPS, NVIDIA CUDA); on CPU fewer frames are read.
 try:
-    kwargs = {"gpu": False, "verbose": False}
+    import torch
+
+    GPU = "mps" if torch.backends.mps.is_available() else (True if torch.cuda.is_available() else False)
+except Exception:  # noqa: BLE001
+    GPU = False
+
+try:
+    kwargs = {"verbose": False}
     if args.models:
         kwargs["model_storage_directory"] = os.path.join(args.models, "easyocr")
         os.makedirs(kwargs["model_storage_directory"], exist_ok=True)
-    reader = easyocr.Reader(["en"], **kwargs)
+    try:
+        reader = easyocr.Reader(["en"], gpu=GPU, **kwargs)
+        if GPU == "mps" and os.environ.get("TEAMREADER_FP16", "1") == "1":
+            # half precision on Apple GPUs: the text detector runs ~1.3x faster, same boxes
+            import torch
+
+            class _Half(torch.nn.Module):
+                def __init__(self, m):
+                    super().__init__()
+                    self.m = m.half()
+
+                def forward(self, x):
+                    y, f = self.m(x.half())
+                    return y.float(), f.float()
+
+            reader.detector = _Half(reader.detector)
+    except Exception:  # noqa: BLE001 - a GPU that won't start: use the CPU
+        GPU = False
+        reader = easyocr.Reader(["en"], gpu=False, **kwargs)
 except Exception as e:  # noqa: BLE001
     fail("could not load the text reader (the first run needs internet to download it): %s" % str(e).splitlines()[0])
 
@@ -91,16 +117,22 @@ if args.warmup:
 with open(args.job, "r", encoding="utf-8") as fh:
     job = json.load(fh)
 
-read_path = job.get("read_video") or job["video"]
-cap = cv2.VideoCapture(read_path)
-if not cap.isOpened():
-    read_path = job["video"]
+# "read" (default): bumpers of the given tracks. "prepare": text regions of every robot box,
+# saved once per video. "score": saved regions against the team numbers (no video needed).
+MODE = job.get("mode", "read")
+cap = None
+scale = 1.0
+if MODE != "score":
+    read_path = job.get("read_video") or job["video"]
     cap = cv2.VideoCapture(read_path)
-if not cap.isOpened():
-    fail("could not open video: " + job["video"])
-# boxes are in the detection video's pixels; the reading copy may be larger
-det_w = float(job.get("frame_width") or 0)
-scale = (cap.get(cv2.CAP_PROP_FRAME_WIDTH) / det_w) if det_w and read_path != job["video"] else 1.0
+    if not cap.isOpened():
+        read_path = job["video"]
+        cap = cv2.VideoCapture(read_path)
+    if not cap.isOpened():
+        fail("could not open video: " + job["video"])
+    # boxes are in the detection video's pixels; the reading copy may be larger
+    det_w = float(job.get("frame_width") or 0)
+    scale = (cap.get(cv2.CAP_PROP_FRAME_WIDTH) / det_w) if det_w and read_path != job["video"] else 1.0
 
 thumbs_dir = job.get("thumbs_dir")
 colour_frames = int(job.get("colour_frames") or 180)
@@ -210,6 +242,62 @@ def text_regions(crop, max_regions=3):
     return out
 
 
+TILE = 320  # each robot crop is enlarged to this before text detection
+
+
+def _warp_quad(img, quad, pad=0.15):
+    """A detected text box (4 corners) cut out and straightened, a little padded."""
+    q = np.array(quad, np.float32)
+    w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3]))
+    h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
+    if w < 6 or h < 4:
+        return None
+    c = q.mean(0)
+    q = c + (q - c) * np.array([1 + pad * h / w, 1 + 2 * pad])
+    if h > w:  # vertical text box: start from the next corner so the long side runs left to right
+        q = np.roll(q, -1, axis=0)
+        w, h = h, w
+    M = cv2.getPerspectiveTransform(q.astype(np.float32), np.float32([[0, 0], [w, 0], [w, h], [0, h]]))
+    return cv2.warpPerspective(img, M, (int(w), int(h)), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+
+def detect_text_regions(crops, on_progress=None):
+    """Bumper numbers in robot crops, found by EasyOCR's scene-text detector (CRAFT).
+
+    Crops are enlarged and packed 16 to a mosaic so one detector pass covers 16
+    robots. Each detected box is straightened and kept both ways up, in the
+    darkest colour channel (white digits stand out on red and on blue alike).
+    Returns one list of regions per crop.
+    """
+    out = [[] for _ in crops]
+    TH = TILE
+    per = 16
+    for s in range(0, len(crops), per):
+        if on_progress:
+            on_progress(s / max(1, len(crops)))
+        group = crops[s : s + per]
+        mos = np.zeros((TILE * 4, TILE * 4, 3), np.uint8)
+        tiles = []
+        for i, c in enumerate(group):
+            t = cv2.resize(c, (TILE, TH), interpolation=cv2.INTER_CUBIC) if c.size else np.zeros((TH, TILE, 3), np.uint8)
+            tiles.append(t)
+            mos[(i // 4) * TH : (i // 4 + 1) * TH, (i % 4) * TILE : (i % 4 + 1) * TILE] = t
+        hl, fl = reader.detect(mos, canvas_size=TILE * 4, mag_ratio=1.0, text_threshold=0.35, low_text=0.2, link_threshold=0.3, min_size=8)
+        quads = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, x1, y0, y1 in hl[0]] + [list(map(list, q)) for q in fl[0]]
+        for q in quads:
+            q = np.array(q, np.float32)
+            cx, cy = q.mean(0)
+            i = int(cy // TH) * 4 + int(cx // TILE)
+            if i >= len(group) or i < 0:
+                continue
+            q -= [(i % 4) * TILE, (i // 4) * TH]
+            r = _warp_quad(tiles[i].min(axis=2), q)
+            if r is not None and r.shape[0] >= 4:
+                out[s + i].append(r)
+                out[s + i].append(cv2.rotate(r, cv2.ROTATE_180))
+    return out
+
+
 def read_batch(regions):
     """Digits and confidence for each region (light text on dark)."""
     if not regions:
@@ -233,6 +321,71 @@ def read_batch(regions):
     return res
 
 
+def score_candidates(regions, candidates):
+    """How well each known team number explains each region, by PARSeq itself.
+
+    Reading free text and then matching it to a team throws away everything the
+    model half-saw: a blurry "2522" read as "2S22" or "252" counts for nothing.
+    Here the model is asked directly: given this crop, how likely is "2522",
+    how likely "955", ... (teacher-forced log-likelihood of each candidate, EOS
+    included), and how likely its own best free reading. Returns, per region,
+    (free text digits, free confidence, candidate log-likelihoods, free-reading
+    log-likelihood): one pass gives both the plain read and the scores.
+    """
+    import torch
+
+    model = parseq.model
+    vocab = model.vocab
+    cands = [c for c in candidates if c and all(ch in vocab for ch in c)]
+    if not cands or not regions:
+        return []
+    gt_np, _ = model.build_target(cands)
+    gt = torch.from_numpy(gt_np).long()[:, : max(len(c) for c in cands) + 2]
+    gt_in, gt_out = gt[:, :-1], gt[:, 1:]
+    L = gt_in.shape[1]
+    pad = len(vocab) + 2
+    eos = len(vocab)
+    pad_mask = ~(((gt_in == pad) | (gt_in == eos)).int().cumsum(-1) > 0)  # (C, L)
+    causal = torch.tril(torch.ones(L, L, dtype=torch.bool))
+    C = len(cands)
+    imgs = []
+    for r in regions:
+        g = cv2.resize(r, None, fx=32.0 / r.shape[0], fy=32.0 / r.shape[0], interpolation=cv2.INTER_CUBIC)
+        imgs.append(np.dstack([g, g, g]))
+    out = []
+    with torch.inference_mode():
+        for batch in parseq.pre_processor(imgs):
+            batch = batch.to(dtype=next(model.parameters()).dtype)
+            feats = model.feat_extractor(batch)["features"][:, 1:, :]
+            raw = model.decode_autoregressive(feats).float()
+            texts = model.postprocessor(raw)
+            free = raw.log_softmax(-1)  # (B, T, V)
+            best = free.max(-1)
+            arg = best.indices
+            is_eos = (arg == eos).int().cumsum(-1)
+            keep = (is_eos == 0) | ((is_eos == 1) & (arg == eos))
+            free_ll = (best.values * keep).sum(-1)  # (B,)
+            # the same, allowing only digits (and the end): bumpers carry numbers, and a
+            # stylised 8 read as "B" must not make every number look unlikely
+            allowed = torch.tensor([i for i, ch in enumerate(vocab) if ch.isdigit()] + [eos])
+            dig = free[..., allowed].max(-1)
+            d_eos = (allowed[dig.indices] == eos).int().cumsum(-1)
+            d_keep = (d_eos == 0) | ((d_eos == 1) & (allowed[dig.indices] == eos))
+            digit_ll = (dig.values * d_keep).sum(-1)
+            B = feats.shape[0]
+            mem = feats.repeat_interleave(C, dim=0)
+            tin = gt_in.repeat(B, 1)
+            tout = gt_out.repeat(B, 1)
+            mask = (causal.unsqueeze(0) & pad_mask.repeat(B, 1).unsqueeze(1)).unsqueeze(1).int()
+            logits = model.head(model.decode(tin, mem, mask)).float().log_softmax(-1)
+            tok = logits.gather(-1, tout.clamp(max=logits.shape[-1] - 1).unsqueeze(-1)).squeeze(-1)
+            ll = (tok * (tout != pad)).sum(-1).view(B, C)
+            for i in range(B):
+                t, c = texts[i]
+                out.append(("".join(ch for ch in t if ch.isdigit()), float(c), [round(float(v), 2) for v in ll[i]], round(float(digit_ll[i]), 2)))
+    return out
+
+
 def save_thumb(frame, xyxy, track_id):
     """Photo of a robot on its starting spot, for the user to check."""
     c = crop_box(frame, xyxy, 0.35)
@@ -243,6 +396,75 @@ def save_thumb(frame, xyxy, track_id):
     cv2.imwrite(path, c, [cv2.IMWRITE_JPEG_QUALITY, 88])
     return path
 
+
+# ------------------------------------------------------ prepare / score ---
+if MODE == "prepare":
+    # Finding the text is most of the work and depends only on where the robots are, so it
+    # is done once per video; tracking again (other teams, other calibration) only re-scores.
+    boxes = job["boxes"]  # [[frame id, x0, y0, x1, y1], ...]
+    by_fid = {}
+    for k, b in enumerate(boxes):
+        by_fid.setdefault(int(b[0]), []).append(k)
+    crops, crop_box_ids = [], []
+    index = 0
+    last_report = 0.0
+    fids = sorted(by_fid)
+    if not GPU:  # a CPU finds text several times slower: a third of the frames
+        fids = fids[::3]
+    for n, fid in enumerate(fids):
+        while index < fid - 1:
+            if not cap.grab():
+                break
+            index += 1
+        if index != fid - 1:
+            break
+        ok, frame = cap.read()
+        index += 1
+        if not ok:
+            break
+        for k in by_fid[fid]:
+            crops.append(crop_box(frame, boxes[k][1:]))
+            crop_box_ids.append(k)
+        if time.time() - last_report >= 0.5:
+            last_report = time.time()
+            print("PROGRESS %d 1000" % int(100 * n / max(1, len(fids))), flush=True)
+    cap.release()
+    found = detect_text_regions(crops, lambda f: print("PROGRESS %d 1000" % int(100 + 900 * f), flush=True))
+    strips, widths, owner = [], [], []
+    for k, rs in zip(crop_box_ids, found):
+        for r in rs:
+            g = cv2.resize(r, None, fx=32.0 / r.shape[0], fy=32.0 / r.shape[0], interpolation=cv2.INTER_CUBIC)
+            strips.append(g)
+            widths.append(g.shape[1])
+            owner.append(k)
+    strip = np.concatenate(strips, axis=1) if strips else np.zeros((32, 0), np.uint8)
+    tmp = args.output + ".part.npz"
+    np.savez_compressed(tmp, strip=strip, widths=np.array(widths, np.int32), owner=np.array(owner, np.int32))
+    os.replace(tmp, args.output)
+    print("PROGRESS 1000 1000", flush=True)
+    print("DONE %.1f regions %d crops %d" % (time.time() - start, len(widths), len(crops)), flush=True)
+    sys.exit(0)
+
+if MODE == "score":
+    if parseq is None:
+        fail("the number reader is not installed")
+    d = np.load(job["regions"])
+    strip, widths, owner = d["strip"], d["widths"], d["owner"]
+    keep = set(int(k) for k in job["boxes"]) if job.get("boxes") is not None else None
+    regions, region_box = [], []
+    x = 0
+    for w, k in zip(widths, owner):
+        if keep is None or int(k) in keep:
+            regions.append(strip[:, x : x + int(w)])
+            region_box.append(int(k))
+        x += int(w)
+    cands = [str(c) for c in job["candidates"]]
+    scored = score_candidates(regions, cands) if regions else []
+    with open(args.output + ".part", "w", encoding="utf-8") as fh:
+        json.dump({"candidates": cands, "scores": [[k, lls, free_ll, digits, round(conf, 3)] for k, (digits, conf, lls, free_ll) in zip(region_box, scored)]}, fh)
+    os.replace(args.output + ".part", args.output)
+    print("DONE %.1f regions %d" % (time.time() - start, len(regions)), flush=True)
+    sys.exit(0)
 
 # ---------------------------------------------------------------- scan ---
 need = {}
@@ -258,6 +480,17 @@ if not total:
     fail("nothing to read")
 
 overlay, regions, owners = [], [], []
+crops, crop_owners = [], []
+# how many robot crops to read: all on a GPU, about one in four frames on a CPU
+budget = int(job.get("budget") or 0) or 2400
+if not GPU:  # a CPU reads several times slower: fewer crops so it stays a few minutes
+    budget = min(budget, int(os.environ.get("TEAMREADER_CPU_BUDGET") or 600))
+n_boxes = sum(len(tr.get("early", [])) for tr in job.get("tracks", []))
+stride = max(1, -(-n_boxes // budget))
+sampled = set()
+for tr in job.get("tracks", []):
+    for b in tr.get("early", [])[::stride]:
+        sampled.add((tr["id"], int(b[0])))
 thumbs = {}
 colour_sum = {tr["id"]: [0.0, 0.0, 0] for tr in job.get("tracks", [])}
 colour_series = {tr["id"]: [] for tr in job.get("tracks", [])}
@@ -291,25 +524,59 @@ for fid in sorted(need):
                 cs[0] += c[0]
                 cs[1] += c[1]
                 cs[2] += 1
-            for r in text_regions(crop_box(frame, xyxy)):
-                regions.append(r)
-                owners.append((track_id, fid))
+            if (track_id, fid) in sampled:
+                crops.append(crop_box(frame, xyxy))
+                crop_owners.append((track_id, fid))
         done += 1
     now = time.time()
     if now - last_report >= 0.5:
         last_report = now
-        print("PROGRESS %d %d" % (int(done * 0.8), total), flush=True)
+        print("PROGRESS %d %d" % (int(done * 0.4), total), flush=True)
 cap.release()
 
+# Text in each robot crop: the scene-text detector, or the older bumper heuristic if it fails.
+try:
+    progress = lambda f: print("PROGRESS %d %d" % (int(total * (0.4 + 0.45 * f)), total), flush=True)
+    found = detect_text_regions(crops, progress)
+except Exception as e:  # noqa: BLE001
+    print("WARN text detector failed, using the simple finder: %s" % str(e).splitlines()[0], flush=True)
+    found = [text_regions(c) for c in crops]
+for owner, rs in zip(crop_owners, found):
+    for r in rs:
+        regions.append(r)
+        owners.append(owner)
+
 reads = {tr["id"]: [] for tr in job.get("tracks", [])}
-for (track_id, fid), (digits, conf) in zip(owners, read_batch(regions)):
-    if digits:
-        reads[track_id].append([digits, round(conf, 3), fid])
+# Known team numbers (from the overlay or schedule): score each against every region.
+candidates = [str(c) for c in (job.get("candidates") or [])]
+scores = {tr["id"]: [] for tr in job.get("tracks", [])}
+scored = False
+if candidates and parseq is not None:
+    try:
+        for (track_id, fid), (digits, conf, lls, free_ll) in zip(owners, score_candidates(regions, candidates)):
+            scores[track_id].append([fid, lls, free_ll])
+            if digits:
+                reads[track_id].append([digits, round(conf, 3), fid])
+        scored = True
+    except Exception as e:  # noqa: BLE001 - plain reads still work
+        print("WARN candidate scoring failed: %s" % str(e).splitlines()[0], flush=True)
+        reads = {tr["id"]: [] for tr in job.get("tracks", [])}
+        scores = {}
+if not scored:
+    for (track_id, fid), (digits, conf) in zip(owners, read_batch(regions)):
+        if digits:
+            reads[track_id].append([digits, round(conf, 3), fid])
+if os.environ.get("TEAMREADER_DUMP"):
+    dump = os.environ["TEAMREADER_DUMP"]
+    os.makedirs(dump, exist_ok=True)
+    for i, ((track_id, fid), r) in enumerate(zip(owners, regions)):
+        if i % 2 == 0:  # skip the upside-down copy
+            cv2.imwrite(os.path.join(dump, "%s_%06d_%05d.png" % (track_id, fid, i)), r)
 
 colours = {k: [round(v[0] / v[2], 4), round(v[1] / v[2], 4)] for k, v in colour_sum.items() if v[2]}
 tmp = args.output + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
-    json.dump({"overlay": overlay, "reads": reads, "colours": colours, "colour_series": colour_series, "thumbs": thumbs, "reader": "parseq" if parseq is not None else "easyocr"}, fh)
+    json.dump({"overlay": overlay, "reads": reads, "candidates": candidates, "scores": scores, "colours": colours, "colour_series": colour_series, "thumbs": thumbs, "reader": "parseq" if parseq is not None else "easyocr"}, fh)
 os.replace(tmp, args.output)
 print("PROGRESS %d %d" % (total, total), flush=True)
 print("DONE %.1f" % (time.time() - start), flush=True)

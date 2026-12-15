@@ -3,6 +3,7 @@
  * record (match JSON fields) plus AI robot paths. Nothing here needs new inputs.
  */
 const { climbPoints, byNatural, shootingEfficiency } = require('./models');
+const { isGap } = require('./pathData');
 
 const MATCH_SECONDS = 135;
 // Playing field in metres; paths are stored as 0..1 of this rectangle.
@@ -48,7 +49,7 @@ function movementStats(runs) {
     let ownHalf = 0;
     const left = s.length > 0 && s[0].x < 0.5;
     for (let i = 0; i < s.length; i++) {
-      if (i > 0) {
+      if (i > 0 && !isGap(s[i - 1], s[i])) {
         const dx = (s[i].x - s[i - 1].x) * FIELD_M.x;
         const dy = (s[i].y - s[i - 1].y) * FIELD_M.y;
         dist += Math.hypot(dx, dy);

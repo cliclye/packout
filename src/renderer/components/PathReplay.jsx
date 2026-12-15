@@ -101,7 +101,8 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
       if (!p) continue;
       const [x, y] = p;
       // ring on the floor where the robot stands (dashed while it is hidden from the detector)
-      ctx.setLineDash(S[i].est ? [5, 4] : []);
+      // dashed while hidden from the detector, or while its bumper hasn't been read since it came back
+      ctx.setLineDash(S[i].est || S[i].unconfirmed ? [5, 4] : []);
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,.6)';
       ctx.beginPath();
@@ -114,8 +115,9 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      const label = labels && labels[run.id];
+      const label = labels && labels[run.id] && (S[i].unconfirmed ? `${labels[run.id]}?` : labels[run.id]);
       if (label) {
+        ctx.globalAlpha = S[i].unconfirmed ? 0.6 : 1;
         const fs = Math.max(11, Math.round(size.w / 60));
         ctx.font = `700 ${fs}px -apple-system, system-ui, sans-serif`;
         const tw = ctx.measureText(label).width;
@@ -135,6 +137,7 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(label, x, by + (fs + 8) / 2 + 1);
+        ctx.globalAlpha = 1;
       }
     }
   }, [runs, colors, labels, time, H, redOnLeft, size]);
