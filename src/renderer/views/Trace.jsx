@@ -180,6 +180,8 @@ export default function Trace() {
   const [corners, setCorners] = useState(settings.fieldCalibration || DEFAULT_CAL);
   const [tracking, setTracking] = useState(false);
   const [trackError, setTrackError] = useState('');
+  // the match and six teams shown on the video's score overlay (null until read)
+  const [videoMatch, setVideoMatch] = useState(null);
   const [manual, setManual] = useState(null); // {left:[], right:[], message}
   const [coverBust, setCoverBust] = useState(0);
   const [calibTouched, setCalibTouched] = useState(false);
@@ -261,6 +263,7 @@ export default function Trace() {
       setManual(null);
       setTrackError('');
       setAutoTeams({ busy: false, value: 0, detail: '', error: '', result: null });
+      setVideoMatch(null);
       setHidden(new Set());
       setJobs((j) => ({ ...j, download: emptyJob, detect: emptyJob }));
       setCalibTouched(Boolean(r.calibration || settings.fieldCalibration));
@@ -284,15 +287,22 @@ export default function Trace() {
     return fresh;
   };
 
-  // Prefill alliances from the schedule when the user hasn't typed any.
+  // The teams come from the video's own score overlay, never from the loaded
+  // schedule alone: the competition open in Packout can be a different event
+  // with the same match number (that is how other events' teams got labelled).
   useEffect(() => {
-    if (!run || slots.some((s) => s)) return;
-    const sched = comp.schedule.find((s) => String(s.matchNumber) === String(matchLabel || run.matchNumber).replace(/\D/g, ''));
-    if (!sched) return;
-    const left = redOnLeft ? sched.redTeams : sched.blueTeams;
-    const right = redOnLeft ? sched.blueTeams : sched.redTeams;
-    setSlots([...left, ...right].map(String));
-  }, [run?.id, matchLabel, redOnLeft]);
+    if (step !== 'track' || !run?.hasDetections || videoMatch || detectingStart) return undefined;
+    let live = true;
+    api.ai.matchFromVideo(run.id).then((res) => {
+      if (!live) return;
+      setVideoMatch(res);
+      if (!res.ok) return;
+      const { red, blue } = res.teams;
+      setSlots((cur) => (cur.some((v) => String(v || '').trim()) ? cur : (redOnLeft ? [...red, ...blue] : [...blue, ...red]).map(String)));
+      if (res.match && res.match.level === 'qm') setMatchLabel((m) => m || String(res.match.number));
+    }).catch(() => live && setVideoMatch({ ok: false }));
+    return () => { live = false; };
+  }, [step, run?.id, run?.hasDetections, detectingStart]);
 
   const needsEnv = tools && !tools.env.ready;
 
@@ -373,7 +383,15 @@ export default function Trace() {
   const teamList = slots.map((s) => s.trim());
   const slotErrors = teamList.map((t) => (t === '' ? 'required' : t === 'no_show' || /^[0-9A-Za-z]{1,6}$/.test(t) ? '' : 'invalid'));
   const showing = teamList.filter((t) => t && t !== 'no_show').length;
-  const canTrack = slotErrors.every((e) => !e) && showing > 0 && !tracking;
+  // numbers in the slots that are not playing in the match the video shows
+  const videoTeams = videoMatch && videoMatch.ok ? [...videoMatch.teams.red, ...videoMatch.teams.blue] : null;
+  const foreign = videoTeams ? teamList.filter((t) => t && t !== 'no_show' && !videoTeams.includes(t)) : [];
+  const useVideoTeams = () => {
+    const { red, blue } = videoMatch.teams;
+    setSlots((redOnLeft ? [...red, ...blue] : [...blue, ...red]).map(String));
+    setAutoTeams({ busy: false, value: 0, detail: '', error: '', result: null });
+  };
+  const canTrack = slotErrors.every((e) => !e) && showing > 0 && !tracking && foreign.length === 0;
 
   // Match start when the field is blank: robots starting to move, else the overlay clock, else the first full frame.
   const ensureStart = async () => {
@@ -433,6 +451,10 @@ export default function Trace() {
   const replayRuns = useMemo(() => resampled.map((r, i) => ({ ...r, samples: result.robots[i].history })), [resampled, result]);
   const colors = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.color])), [resampled]);
   const labels = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.teamNumber])), [resampled]);
+
+  // A video from another event: its teams are (mostly) not on this competition's schedule.
+  const schedTeams = new Set(comp.schedule.flatMap((m) => [...(m.redTeams || []), ...(m.blueTeams || [])].map(String)));
+  const otherEvent = Boolean(videoTeams && schedTeams.size && videoTeams.filter((t) => schedTeams.has(t)).length < 3);
 
   const doImport = () => {
     const toImport = resampled.filter((r) => r.samples.length > 1 && !hidden.has(r.id));
@@ -711,6 +733,12 @@ export default function Trace() {
           actions={<Button size="sm" icon="sparkles" loading={autoTeams.busy} disabled={!run.hasDetections || !run.videoExists || !tools?.env?.ready} onClick={fillTeams} title={!run.videoExists ? 'Needs the match video' : 'Read the teams from the score overlay and bumpers'}>Fill in from video</Button>}
         >
           <div className="stack">
+            {foreign.length > 0 && (
+              <div className="notice error">
+                {foreign.join(', ')} {foreign.length === 1 ? 'is' : 'are'} not playing in {videoMatch.match ? videoMatch.match.label : 'this match'} — the video shows red {videoMatch.teams.red.join(', ')} and blue {videoMatch.teams.blue.join(', ')}. The schedule loaded in Packout may be from a different event.{' '}
+                <button type="button" className="link-btn" onClick={useVideoTeams}>Use the video’s teams</button>, then Fill in from video to put each on the right robot.
+              </div>
+            )}
             {autoTeams.busy && <Progress value={autoTeams.value} indeterminate={!autoTeams.value} label="Identifying teams" detail={autoTeams.detail} />}
             {autoTeams.error && <div className="notice warn">{autoTeams.error}</div>}
             {auto && (
@@ -801,6 +829,11 @@ export default function Trace() {
             <Field label="Match number">
               <input className="input" list="trace-matches" value={matchLabel} onChange={(e) => { setMatchLabel(e.target.value); setImported(false); }} placeholder="e.g. 12" />
             </Field>
+            {otherEvent && !imported && (
+              <div className="notice warn">
+                This video{videoMatch.match ? ` (${videoMatch.match.label})` : ''} looks like a different event: most of its teams are not on {comp.name}’s schedule. Importing adds these paths to {comp.name} anyway.
+              </div>
+            )}
             {imported ? (
               <div className="notice ok">Imported into {comp.name}. Open <button type="button" className="link-btn" onClick={() => store.go('film')}>Film Review</button> or a team’s profile to see it.</div>
             ) : null}

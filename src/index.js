@@ -287,6 +287,7 @@ handle('ai:detect', (id) => ai.detect(id));
 handle('ai:track', (id, params) => ai.trackRun(id, params));
 handle('ai:identify-teams', (id, params) => ai.identifyTeams(id, params));
 handle('ai:detect-start', (id, params) => ai.detectStart(id, params));
+handle('ai:match-from-video', (id) => ai.matchFromVideo(id));
 handle('ai:save-csv', (p) => ai.saveCsv(p));
 handle('ai:default-calibration', () => scout.DEFAULT_CALIBRATION);
 

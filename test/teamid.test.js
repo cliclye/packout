@@ -76,6 +76,12 @@ assert.strictEqual(T.trackColour([[1, 0.01, 0.01]], {}).colour, null);
 assert.deepStrictEqual(T.duplicateStarts([{ id: 'P0', start: [499, 577, 251, 645, 322] }, { id: 'P1', start: [439, 275, 224, 340, 290] }, { id: 'P5', start: [497, 578, 251, 646, 321] }]), [['P0', 'P5']]);
 assert.deepStrictEqual(T.duplicateStarts([{ id: 'P0', start: [100, 0, 0, 50, 50] }, { id: 'P1', start: [400, 0, 0, 50, 50] }]), [], 'same place, much later: not a duplicate');
 
+// A schedule from another event must not be trusted just because the match numbers match:
+// without a readable overlay it needs at least two of its teams read clearly on bumpers.
+const q10reads = { P0: [['2976', 0.9, 1], ['2976', 0.8, 2]], P1: [['955', 0.9, 1], ['955', 0.7, 3]], P2: [['4089', 0.3, 1]] };
+assert.strictEqual(T.teamsSeenOnBumpers(q10reads, ['4089', '2910', '9988', '488', '2930', '1294']), 0, 'PNW Block Party Q10 is not this video');
+assert.strictEqual(T.teamsSeenOnBumpers(q10reads, ['2976', '2522', '955', '3218', '4915', '4488']), 2);
+
 // Side from bumper colour of the crops.
 assert.strictEqual(T.redStartsLeftFromCrops({ P0: [0.3, 0.02], P1: [0.25, 0.05], P2: [0.2, 0.1], P3: [0.02, 0.3], P4: [0.05, 0.2], P5: [0.03, 0.25] }), true);
 assert.strictEqual(T.redStartsLeftFromCrops({}), null);

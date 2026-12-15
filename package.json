@@ -1,7 +1,7 @@
 {
   "name": "packout-desktop",
   "productName": "Packout",
-  "version": "1.0.29",
+  "version": "1.0.30",
   "private": true,
   "description": "FRC scouting and analysis tool",
   "keywords": [],

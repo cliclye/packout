@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('packout', {
     track: (id, params) => call('ai:track', id, params),
     identifyTeams: (id, params) => call('ai:identify-teams', id, params),
     detectStart: (id, params) => call('ai:detect-start', id, params),
+    matchFromVideo: (id) => call('ai:match-from-video', id),
     saveCsv: (p) => call('ai:save-csv', p),
     defaultCalibration: () => call('ai:default-calibration'),
     onEvent: subscribe('ai:event'),

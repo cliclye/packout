@@ -537,6 +537,53 @@ async function warmupReader(log = () => {}) {
  * clock (TBA match videos open with autonomous already running), else the
  * first frame that shows every robot.
  */
+/**
+ * The broadcast score overlay read at 16 moments in the first half-minute
+ * (match name, clock, team numbers). Saved next to the video and reused.
+ * @returns [{ frame, tokens }] or null when the video or reader is unavailable
+ */
+const overlayReads = new Map();
+function readOverlay(id, fps) {
+  if (!overlayReads.has(id)) overlayReads.set(id, readOverlayOnce(id, fps).finally(() => overlayReads.delete(id)));
+  return overlayReads.get(id);
+}
+
+async function readOverlayOnce(id, fps) {
+  const run = getRun(id);
+  const dir = runDir(id);
+  const outFile = path.join(dir, 'clock-read.json');
+  if (fs.existsSync(outFile)) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+      if (Array.isArray(saved.overlay) && saved.overlay.length) return saved.overlay;
+    } catch { /* re-read below */ }
+  }
+  if (!run.videoExists || (await envMissing()).length) return null;
+  const jobFile = path.join(dir, 'clock-job.json');
+  const fids = Array.from({ length: 16 }, (_, i) => Math.round((1 + i * 2) * fps) + 1);
+  writeFileAtomic(jobFile, JSON.stringify({ video: run.videoPath, overlay_frames: fids, tracks: [] }));
+  fs.rmSync(outFile, { force: true });
+  const res = await runProcess(venvPython(), [resourcePath('ai', 'teamreader.py'), '--job', jobFile, '--output', outFile, '--models', ocrDir()], { cwd: dir, env: richEnv({}), onStart: track });
+  if (wasCancelled()) throw new Error('Cancelled');
+  if (res.code !== 0 || !fs.existsSync(outFile)) return null;
+  return JSON.parse(fs.readFileSync(outFile, 'utf8')).overlay || null;
+}
+
+/**
+ * Which match the video shows, from its score overlay: { ok, match, teams: { red, blue } }.
+ * The only reliable source for the six teams: a loaded schedule may be another event's.
+ */
+async function matchFromVideo(id) {
+  let fps = 30;
+  try { fps = loadDetections(id)[0]?.frame_fps || 30; } catch { /* no detections yet */ }
+  const overlay = await readOverlay(id, fps);
+  if (!overlay) return { ok: false, message: 'The video or the text reader is not available yet.' };
+  const match = teamid.parseMatchName(overlay.flatMap((f) => f.tokens.map((t) => t.text)));
+  const teams = teamid.parseOverlayTeams(overlay);
+  const complete = teams.red.length === 3 && teams.blue.length === 3;
+  return { ok: complete, match, teams: complete ? teams : null, message: complete ? '' : 'The team numbers on the score overlay could not be read.' };
+}
+
 async function detectStart(id, { calibration } = {}) {
   const run = getRun(id);
   const detections = loadDetections(id);
@@ -544,20 +591,10 @@ async function detectStart(id, { calibration } = {}) {
   const { frames, frameTimes } = scout.extractFrames(detections, calibration || run.calibration || scout.DEFAULT_CALIBRATION, 0);
   const motion = matchstart.fromMotion(frames, frameTimes);
   if (motion) return motion;
-  if (run.videoExists && !(await envMissing()).length) {
-    const dir = runDir(id);
-    const jobFile = path.join(dir, 'clock-job.json');
-    const outFile = path.join(dir, 'clock-read.json');
-    const fids = Array.from({ length: 16 }, (_, i) => Math.round((1 + i * 2) * fps) + 1);
-    writeFileAtomic(jobFile, JSON.stringify({ video: run.videoPath, overlay_frames: fids, tracks: [] }));
-    fs.rmSync(outFile, { force: true });
-    const res = await runProcess(venvPython(), [resourcePath('ai', 'teamreader.py'), '--job', jobFile, '--output', outFile, '--models', ocrDir()], { cwd: dir, env: richEnv({}), onStart: track });
-    if (wasCancelled()) throw new Error('Cancelled');
-    if (res.code === 0 && fs.existsSync(outFile)) {
-      const read = JSON.parse(fs.readFileSync(outFile, 'utf8'));
-      const clock = matchstart.fromClock(read.overlay.map((o) => ({ time: (o.frame - 1) / fps, tokens: o.tokens.map((t) => t.text) })), scout.AUTO_SECONDS || 20);
-      if (clock) return clock;
-    }
+  const overlay = await readOverlay(id, fps);
+  if (overlay) {
+    const clock = matchstart.fromClock(overlay.map((o) => ({ time: (o.frame - 1) / fps, tokens: o.tokens.map((t) => t.text) })), scout.AUTO_SECONDS || 20);
+    if (clock) return clock;
   }
   return matchstart.fromFirstFull(frames, frameTimes);
 }
@@ -660,9 +697,14 @@ async function identifyTeams(id, params) {
   const shownAll = [...shown.red, ...shown.blue];
   const schedAll = sched ? [...sched.redTeams, ...sched.blueTeams].map(String) : [];
   const overlap = shownAll.filter((t) => schedAll.includes(t)).length;
-  // The schedule is exact, but only if it is this event's: it must agree with what the overlay shows.
-  const schedOk = sched && sched.redTeams.length === 3 && sched.blueTeams.length === 3 && (shownAll.length === 0 ? true : overlap >= Math.min(4, shownAll.length));
-  if (schedOk && (shownAll.length === 0 || overlap >= 4)) {
+  // The schedule is exact, but only if it is this event's: the loaded competition
+  // can be a different event than the video (same match number, other teams).
+  // It must agree with the overlay, or, when the overlay can't be read, the
+  // bumpers must show at least two of its teams.
+  const schedFull = sched && sched.redTeams.length === 3 && sched.blueTeams.length === 3;
+  const bumperSupport = schedFull ? teamid.teamsSeenOnBumpers(read.reads || {}, schedAll) : 0;
+  const schedOk = schedFull && (shownAll.length ? overlap >= 4 : bumperSupport >= 2);
+  if (schedOk) {
     alliances = { red: sched.redTeams.map(String), blue: sched.blueTeams.map(String) };
     source = 'schedule';
   } else if (shown.red.length === 3 && shown.blue.length === 3) {
@@ -779,6 +821,6 @@ function saveCsv({ robots, dir }) {
 module.exports = {
   setEmitter, cancel, toolStatus, setupEnvironment, findPython, ytBin, ytVenv,
   listRuns, getRun, createRun, updateRun, deleteRun, importDetections, setCover,
-  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, warmupModel, warmupReader, identifyTeams, detectStart, trackRun, saveCsv,
+  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, warmupModel, warmupReader, identifyTeams, detectStart, matchFromVideo, trackRun, saveCsv,
   paths: { aiRoot, dataDir },
 };

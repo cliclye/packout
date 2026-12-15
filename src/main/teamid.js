@@ -381,6 +381,21 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
   return out;
 }
 
+/**
+ * How many of `teams` the bumper reads clearly show (read exactly, at least
+ * twice with fair confidence, by any robot). Used to check that a schedule
+ * entry belongs to the match in the video before trusting it.
+ */
+function teamsSeenOnBumpers(reads, teams, { minConf = 0.5, minReads = 2 } = {}) {
+  const count = new Map();
+  for (const rs of Object.values(reads || {})) {
+    for (const [text, conf] of rs) {
+      if (conf >= minConf && teams.includes(String(text))) count.set(String(text), (count.get(String(text)) || 0) + 1);
+    }
+  }
+  return [...count.values()].filter((n) => n >= minReads).length;
+}
+
 /** Older per-side assignment, kept for callers that already split robots by side. */
 function assignSide(robots, teams, reads, opts = {}) {
   const half = Math.ceil(teams.length / 2);
@@ -388,4 +403,4 @@ function assignSide(robots, teams, reads, opts = {}) {
   return res;
 }
 
-module.exports = { frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };
+module.exports = { teamsSeenOnBumpers, frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };
