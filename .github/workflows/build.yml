@@ -46,6 +46,9 @@ jobs:
           node test/track-sim.test.js 8 --no-color
           node test/teamid.test.js
 
+      - name: Test parallel detector ordering and fallback
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -B test/detector_batches_test.py
+
       - name: Build installers
         run: npm run make
 

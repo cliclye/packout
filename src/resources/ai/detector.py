@@ -6,12 +6,14 @@ frame_width, frame_height, frame_id, frame_fps  (+ feat on Robot boxes)
 
 Built to stay quick on slow computers and bad internet:
 
-  * The model is loaded once with `get_model` and fed frames directly instead
+  * Models are loaded with `get_model` and fed frames directly instead
     of going through InferencePipeline, so nothing is paced to real time and
     the frame stride is exact (every Nth frame, not "whatever the clock let
     through").
   * A background thread decodes the video while the model runs, and frames
     that are not analysed are only `grab()`bed (no colour conversion / copy).
+  * On Apple Silicon, independent Core ML sessions can process adjacent batches
+    concurrently. Results are always written in frame order.
   * The bumper-colour signature (`feat`, formerly appearance.py) is measured on
     the frame that is already in memory, which removes a whole second pass
     over the video.
@@ -26,7 +28,7 @@ Built to stay quick on slow computers and bad internet:
 
 Usage:
   detector.py --video match.mp4 --output output.json [--cover cover.png]
-              [--fps 30] [--min-fps 15] [--batch 4]
+              [--fps 30] [--min-fps 15] [--batch 4] [--workers 1]
   detector.py --warmup            # only download / cache the model, then exit
 
 Prints `PROGRESS done total`, `NOTE text`, `FEATURES` and `DONE seconds` lines.
@@ -34,10 +36,13 @@ Prints `PROGRESS done total`, `NOTE text`, `FEATURES` and `DONE seconds` lines.
 import argparse
 import json
 import os
+import platform
 import queue
 import sys
 import threading
 import time
+
+from detector_batches import predict_batches
 
 _LEAN_ENV = {
     "TF_ENABLE_ONEDNN_OPTS": "0",
@@ -62,6 +67,7 @@ parser.add_argument("--model-id", default="1294-ai-scouting/14")
 parser.add_argument("--fps", type=float, default=30, help="video frames analysed per second of video")
 parser.add_argument("--min-fps", type=float, default=None, help="allow dropping to this rate on slow computers")
 parser.add_argument("--batch", type=int, default=4)
+parser.add_argument("--workers", type=int, choices=(1, 2, 3, 4), help="override the number of local model instances")
 # The model's own default (0.4) misses partly hidden robots: on a test match only 1 frame in 8
 # showed all six. 0.25 doubles that with almost no extra false boxes; the tracker trusts weak
 # boxes less (see confScale in track2.js).
@@ -143,7 +149,45 @@ if args.cover:
         cv2.imwrite(args.cover, frame)
     cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
-model = load_model()
+
+def uses_coreml(model):
+    # The adapter serializes calls to one ONNX session. Only auto-enable
+    # extra copies on the tested backend. Older adapters stay single-model.
+    try:
+        session = model._model._session
+        return "CoreMLExecutionProvider" in session.get_providers()
+    except (AttributeError, TypeError, RuntimeError):
+        return False
+
+
+def load_detectors(frame_count):
+    primary = load_model()
+    models = [primary]
+    workers = args.workers
+    if workers is None:
+        # Compiling another session takes longer than it saves on short clips.
+        parallel = (
+            sys.platform == "darwin" and platform.machine() == "arm64"
+            and args.model_id == "1294-ai-scouting/14" and frame_count >= 512
+            and uses_coreml(primary)
+        )
+        # Two sessions win on short videos. A third improves sustained
+        # throughput, but only pays for its startup on longer runs.
+        workers = 1
+        if parallel:
+            workers = 3 if frame_count >= 1536 else 2
+    for _ in range(1, workers):
+        try:
+            extra = get_model(model_id=args.model_id, api_key=api_key)
+            if args.workers is None and not uses_coreml(extra):
+                break
+            models.append(extra)
+        except Exception:  # an optional copy must never be required to run
+            print("NOTE Could not start an extra detector. Continuing with fewer workers.", flush=True)
+            break
+    if len(models) > 1:
+        print("NOTE Detecting robots with %d parallel model instances." % len(models), flush=True)
+    return models
 
 
 def stride_for(fps):
@@ -151,6 +195,7 @@ def stride_for(fps):
 
 
 stride = [stride_for(args.fps)]
+models = load_detectors(total_frames / stride[0])
 slow_stride = stride_for(args.min_fps) if args.min_fps and args.min_fps < args.fps else None
 
 # ---------------------------------------------------------------- decoding ---
@@ -223,19 +268,25 @@ def as_list(results):
     return results if isinstance(results, list) else [results]
 
 
-def run_model(images):
-    # The legacy ONNX backend (the default on Windows) exports this model with a
-    # fixed batch of 1 and errors on batches; fall back to one frame at a time.
-    if args.batch > 1 and len(images) > 1:
+single_only = threading.Event()
+
+
+def run_model(model, batch):
+    images = [frame for _, frame in batch]
+    # Some older ONNX models accept only one image. Never silently truncate
+    # a batch when an adapter returns fewer predictions than requested.
+    if len(images) > 1 and not single_only.is_set():
         try:
-            return as_list(model.infer(images, confidence=args.confidence))
-        except Exception:  # noqa: BLE001
-            args.batch = 1
+            results = as_list(model.infer(images, confidence=args.confidence))
+            if len(results) == len(images):
+                return results
+        except Exception:
+            pass
+        single_only.set()
     return [as_list(model.infer(img, confidence=args.confidence))[0] for img in images]
 
 
-def handle(batch):
-    results = run_model([f for _, f in batch])
+def handle(batch, results):
     for (frame_id, frame), result in zip(batch, results):
         dets = sv.Detections.from_inference(result)
         if len(dets) == 0:
@@ -267,22 +318,26 @@ analysed = 0
 measure_from = None  # (time, analysed) after the first batch, which includes warm-up
 decided = slow_stride is None
 last_frame_id = 0
-done = False
+
+
+def batches():
+    while True:
+        batch = []
+        size = 1 if single_only.is_set() else max(1, args.batch)
+        while len(batch) < size:
+            item = frames_q.get()
+            if item is None:
+                if batch:
+                    yield batch
+                return
+            batch.append(item)
+        yield batch
+
+
 completed = False
 try:
-    while not done:
-        batch = []
-        item = frames_q.get()
-        while item is not None:
-            batch.append(item)
-            if len(batch) >= args.batch:
-                break
-            item = frames_q.get()
-        if item is None:
-            done = True
-        if not batch:
-            break
-        handle(batch)
+    for batch, results in predict_batches(batches(), models, run_model):
+        handle(batch, results)
         analysed += len(batch)
         last_frame_id = batch[-1][0]
         now = time.time()
