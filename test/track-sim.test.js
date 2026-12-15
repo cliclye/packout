@@ -182,4 +182,27 @@ for (const [k, label] of [['mean', 'mean error (fw)'], ['p95', '95% error (fw)']
 assert(out.mean[1] < out.mean[0], 'improved tracker should have lower mean error');
 assert(out.idWrong[1] <= out.idWrong[0], 'improved tracker should not swap robots more');
 assert(out.jumps[1] <= out.jumps[0], 'improved tracker should not jump more');
+// Bumper colour keeps red and blue robots apart (Dec 2026: 0.162 -> 0.115 mean error,
+// 0.50 -> 0.33 wrong-robot time). Fail if that is lost.
+if (WITH_COLOR && !TRACKER && !process.env.OFF) {
+  assert(out.mean[1] < 0.13, `mean error regressed: ${out.mean[1]}`);
+  assert(out.idWrong[1] < 0.37, `wrong-robot time regressed: ${out.idWrong[1]}`);
+}
+// A robot hidden for 5 s: the middle of the gap is marked lost (the replay hides it),
+// the moments right next to where it was seen are not.
+{
+  const { trackOffline } = require('../src/main/track2');
+  const frames = [];
+  for (let i = 0; i <= 15 * FPS; i++) {
+    const t = i / FPS;
+    const hidden = t > 5 && t < 10;
+    frames.push(hidden ? [] : [Object.assign({ x: 0.2 + t * 0.02, y: 0.5, time: t, conf: 0.9, w: 0.05 })]);
+  }
+  const [path] = trackOffline(frames, [frames[0][0]], ['A'], 0, new Set(), { redOnLeft: false });
+  const at = (t) => path.history.reduce((b, h) => (Math.abs(h.time - t) < Math.abs(b.time - t) ? h : b));
+  assert.strictEqual(at(3).lost, false, 'seen: not lost');
+  assert.strictEqual(at(5.5).lost, false, 'just hidden: still shown');
+  assert.strictEqual(at(7.5).lost, true, 'hidden for a while: lost');
+  assert.strictEqual(at(9.7).lost, false, 'about to be seen again: shown');
+}
 console.log('ok');

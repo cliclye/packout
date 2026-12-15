@@ -32,6 +32,10 @@ const DEFAULTS = {
   dedupe: 0.012,       // detections closer than this (metric) are the same robot
   coastDamping: 0.3,   // seconds before a robot lost from view is assumed to slow down
   maxPredict: 4,       // seconds a robot may coast before it is considered lost
+  colourVeto: 1e6,     // cost of a clearly red robot taking a clearly blue box (or the reverse); 0 = off
+  colourClear: 0.08,   // |red - blue| a colour signature needs to count as clearly one alliance
+  colourLock: 10,      // clear sightings (net, one colour over the other) that fix a robot's alliance for good
+  lostAfter: 1.5,      // seconds unseen (on both sides) before the replay stops showing a guessed position
 };
 
 /** One independent position/velocity filter (u and v do not interact). */
@@ -120,7 +124,21 @@ class Track {
     return (this.cfg.featWeight * sum) / this.feat.length;
   }
 
+  /** 'red' | 'blue' when this robot's bumper colour is clear, else null. feat = [red, blue, ...]. */
+  alliance() {
+    if (this.locked) return this.locked;
+    return colourOf(this.feat, this.cfg.colourClear);
+  }
+
   update(det) {
+    // Once a robot has clearly shown one colour it keeps that alliance: the
+    // running colour average must not drift (through unclear boxes) far enough
+    // to let it take the other alliance's robots.
+    if (!this.locked && this.cfg.colourLock > 0) {
+      const c = colourOf(det.f, this.cfg.colourClear);
+      if (c) this.votes = (this.votes || 0) + (c === 'red' ? 1 : -1);
+      if (Math.abs(this.votes || 0) >= this.cfg.colourLock) this.locked = this.votes > 0 ? 'red' : 'blue';
+    }
     const s = confScale(det);
     this.u.update(det.x, this.cfg.measSigmaU ** 2 / s);
     this.v.update(det.y / 2, this.cfg.measSigmaV ** 2 / s);
@@ -141,6 +159,13 @@ class Track {
       pred,
     });
   }
+}
+
+/** Alliance colour of a colour signature [red, blue, ...] when clear, else null. */
+function colourOf(f, clear) {
+  if (!f || f.length < 2) return null;
+  const d = f[0] - f[1];
+  return d > clear ? 'red' : d < -clear ? 'blue' : null;
 }
 
 // Boxes with low confidence say less about where the robot is.
@@ -186,7 +211,7 @@ function trackOffline(frames, starts, teams, startIndex, autoFrames, opts = {}) 
 
   return pass.tracks.map((tr) => ({
     team: tr.team,
-    history: sampleUniform(tr.log, frameTime, startIndex, autoFrames, redOnLeft),
+    history: sampleUniform(tr.log, frameTime, startIndex, autoFrames, redOnLeft, cfg.lostAfter),
   }));
 }
 
@@ -209,10 +234,17 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
     }));
 
     const BIG = 1e6;
-    const cost = tracks.map((tr) => dets.map((d) => {
-      const m = tr.mahalanobis(d);
-      return m > cfg.gate ? BIG : m + tr.sizeCost(d) + tr.featCost(d);
-    }));
+    // Bumper colour is the surest sign of which robot is which: a red robot's
+    // track never takes a clearly blue box, however close it is.
+    const cost = tracks.map((tr) => {
+      const own = cfg.colourVeto ? tr.alliance() : null;
+      return dets.map((d) => {
+        const m = tr.mahalanobis(d);
+        if (m > cfg.gate) return BIG;
+        const other = own && colourOf(d.f, cfg.colourClear);
+        return m + tr.sizeCost(d) + tr.featCost(d) + (other && other !== own ? cfg.colourVeto : 0);
+      });
+    });
     const asg = hungarian(cost).map((j, k) => (j >= 0 && cost[k][j] < BIG ? j : -1));
     if (cfg.onFrame) cfg.onFrame(i, time, asg, dets, tracks);
     tracks.forEach((tr, k) => {
@@ -267,7 +299,7 @@ function hermite(p0, v0, p1, v1, h, s) {
 const clamp01 = (v) => Math.min(1, Math.max(0, v));
 
 /** Smooths a track and samples it on an even time grid (one point per video frame). */
-function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft) {
+function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft, lostAfter = DEFAULTS.lostAfter) {
   // Drop log entries whose time did not advance (defensive) and the trailing run of
   // coasted frames: nothing was seen after it, so extending the path would be a guess.
   let n = log.length;
@@ -287,6 +319,16 @@ function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft) {
   const isAutoAt = (time) => {
     while (fi + 1 < frameTime.length && frameTime[fi + 1] <= time + 1e-9) fi++;
     return autoFrames.has(fi);
+  };
+
+  // times the robot was actually seen, to mark stretches where it was not seen for a while
+  const seen = L.filter((e) => e.measured).map((e) => e.time);
+  let si = 0;
+  const unseenFor = (time) => {
+    while (si + 1 < seen.length && seen[si + 1] <= time) si++;
+    const before = seen[si] <= time ? time - seen[si] : Infinity;
+    const after = si + 1 < seen.length ? seen[si + 1] - time : seen[si] >= time ? seen[si] - time : Infinity;
+    return Math.min(before, after);
   };
 
   const out = [];
@@ -312,6 +354,8 @@ function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft) {
       y: redOnLeft ? 1 - y : y,
       time: Math.round(time * 1e4) / 1e4,
       est: !near,
+      // hidden long enough that the position is a guess: the replay does not draw it
+      lost: unseenFor(time) > lostAfter,
     });
   }
   // The very first sample is always flagged auto, like the original tracker.

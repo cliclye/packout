@@ -62,6 +62,10 @@ parser.add_argument("--model-id", default="1294-ai-scouting/14")
 parser.add_argument("--fps", type=float, default=30, help="video frames analysed per second of video")
 parser.add_argument("--min-fps", type=float, default=None, help="allow dropping to this rate on slow computers")
 parser.add_argument("--batch", type=int, default=4)
+# The model's own default (0.4) misses partly hidden robots: on a test match only 1 frame in 8
+# showed all six. 0.25 doubles that with almost no extra false boxes; the tracker trusts weak
+# boxes less (see confScale in track2.js).
+parser.add_argument("--confidence", type=float, default=0.25, help="keep robot boxes at least this confident")
 parser.add_argument("--warmup", action="store_true", help="download and cache the model, then exit")
 args = parser.parse_args()
 
@@ -224,10 +228,10 @@ def run_model(images):
     # fixed batch of 1 and errors on batches; fall back to one frame at a time.
     if args.batch > 1 and len(images) > 1:
         try:
-            return as_list(model.infer(images))
+            return as_list(model.infer(images, confidence=args.confidence))
         except Exception:  # noqa: BLE001
             args.batch = 1
-    return [as_list(model.infer(img))[0] for img in images]
+    return [as_list(model.infer(img, confidence=args.confidence))[0] for img in images]
 
 
 def handle(batch):

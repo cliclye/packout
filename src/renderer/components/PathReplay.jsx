@@ -80,6 +80,8 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
       ctx.lineWidth = Math.max(2, r / 4);
       let prev = null;
       for (let k = i; k >= 0 && time - S[k].time <= TRAIL_SECONDS; k -= 2) {
+        // no trail through stretches where the robot was not seen: it would be made up
+        if (S[k].lost) { prev = null; continue; }
         const p = toPx(S[k]);
         if (p && prev) {
           ctx.globalAlpha = 0.85 * (1 - (time - S[k].time) / TRAIL_SECONDS);
@@ -92,6 +94,9 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
       }
       ctx.globalAlpha = 1;
 
+      // Not seen for a while (hidden behind something, or missed by the detector):
+      // show nothing rather than a ring on empty floor.
+      if (S[i].lost) continue;
       const p = toPx(S[i]);
       if (!p) continue;
       const [x, y] = p;
