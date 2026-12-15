@@ -44,12 +44,22 @@ if args.models:
     os.makedirs(args.models, exist_ok=True)
     os.environ.setdefault("DOCTR_CACHE_DIR", os.path.join(args.models, "doctr"))
 
+# Each stage runs in a separate process. Only load the models it will use.
+job = {}
+if not args.warmup:
+    with open(args.job, "r", encoding="utf-8") as fh:
+        job = json.load(fh)
+MODE = job.get("mode", "read")
+need_detector = MODE != "score"
+need_parseq = args.warmup or MODE == "score" or (MODE == "read" and bool(job.get("tracks")))
+
 _stdout = sys.stdout
 sys.stdout = open(os.devnull, "w")
 try:
     import cv2
     import numpy as np
-    import easyocr
+    if need_detector:
+        import easyocr
 finally:
     sys.stdout.close()
     sys.stdout = _stdout
@@ -68,58 +78,54 @@ try:
 except Exception:  # noqa: BLE001
     GPU = False
 
-try:
-    kwargs = {"verbose": False}
-    if args.models:
-        kwargs["model_storage_directory"] = os.path.join(args.models, "easyocr")
-        os.makedirs(kwargs["model_storage_directory"], exist_ok=True)
+if need_detector:
     try:
-        reader = easyocr.Reader(["en"], gpu=GPU, **kwargs)
-        if GPU == "mps" and os.environ.get("TEAMREADER_FP16", "1") == "1":
-            # half precision on Apple GPUs: the text detector runs ~1.3x faster, same boxes
-            import torch
+        kwargs = {"verbose": False, "recognizer": MODE != "prepare"}
+        if args.models:
+            kwargs["model_storage_directory"] = os.path.join(args.models, "easyocr")
+            os.makedirs(kwargs["model_storage_directory"], exist_ok=True)
+        try:
+            reader = easyocr.Reader(["en"], gpu=GPU, **kwargs)
+            if GPU == "mps" and os.environ.get("TEAMREADER_FP16", "1") == "1":
+                # half precision on Apple GPUs: the text detector runs ~1.3x faster, same boxes
+                import torch
 
-            class _Half(torch.nn.Module):
-                def __init__(self, m):
-                    super().__init__()
-                    self.m = m.half()
+                class _Half(torch.nn.Module):
+                    def __init__(self, m):
+                        super().__init__()
+                        self.m = m.half()
 
-                def forward(self, x):
-                    y, f = self.m(x.half())
-                    return y.float(), f.float()
+                    def forward(self, x):
+                        y, f = self.m(x.half())
+                        return y.float(), f.float()
 
-            reader.detector = _Half(reader.detector)
-    except Exception:  # noqa: BLE001 - a GPU that won't start: use the CPU
-        GPU = False
-        reader = easyocr.Reader(["en"], gpu=False, **kwargs)
-except Exception as e:  # noqa: BLE001
-    fail("could not load the text reader (the first run needs internet to download it): %s" % str(e).splitlines()[0])
+                reader.detector = _Half(reader.detector)
+        except Exception:  # noqa: BLE001 - a GPU that won't start: use the CPU
+            GPU = False
+            reader = easyocr.Reader(["en"], gpu=False, **kwargs)
+    except Exception as e:  # noqa: BLE001
+        fail("could not load the text reader (the first run needs internet to download it): %s" % str(e).splitlines()[0])
 
 # PARSeq reads small, blurry bumper digits several times more often than EasyOCR.
 parseq = None
-try:
-    _stdout = sys.stdout
-    sys.stdout = open(os.devnull, "w")
+if need_parseq:
     try:
-        from doctr.models import recognition_predictor
+        _stdout = sys.stdout
+        sys.stdout = open(os.devnull, "w")
+        try:
+            from doctr.models import recognition_predictor
 
-        parseq = recognition_predictor("parseq", pretrained=True)
-    finally:
-        sys.stdout.close()
-        sys.stdout = _stdout
-except Exception:  # noqa: BLE001 - fall back to EasyOCR's recogniser
-    parseq = None
+            parseq = recognition_predictor("parseq", pretrained=True)
+        finally:
+            sys.stdout.close()
+            sys.stdout = _stdout
+    except Exception:  # noqa: BLE001 - fall back to EasyOCR's recogniser
+        parseq = None
 
 if args.warmup:
     print("DONE %.1f" % (time.time() - start), flush=True)
     sys.exit(0)
 
-with open(args.job, "r", encoding="utf-8") as fh:
-    job = json.load(fh)
-
-# "read" (default): bumpers of the given tracks. "prepare": text regions of every robot box,
-# saved once per video. "score": saved regions against the team numbers (no video needed).
-MODE = job.get("mode", "read")
 cap = None
 scale = 1.0
 if MODE != "score":
@@ -144,7 +150,7 @@ def overlay_tokens(frame):
     h, w = frame.shape[:2]
     band = frame[0 : int(h * 0.2)]
     out = []
-    for box, text, conf in reader.readtext(band):
+    for box, text, conf in reader.readtext(band, batch_size=16 if GPU else 1):
         xs = [p[0] for p in box]
         ys = [p[1] for p in box]
         x0, x1, y0, y1 = int(min(xs)), int(max(xs)), int(min(ys)), int(max(ys))
@@ -242,7 +248,10 @@ def text_regions(crop, max_regions=3):
     return out
 
 
-TILE = 320  # each robot crop is enlarged to this before text detection
+# Enlarge small digits, then only send the bumper half of the padded
+# robot to CRAFT. Each tile costs 28% fewer pixels than a 320 x 320 square.
+TILE = 384
+TILE_HEIGHT = 192
 
 
 def _warp_quad(img, quad, pad=0.15):
@@ -270,27 +279,28 @@ def detect_text_regions(crops, on_progress=None):
     Returns one list of regions per crop.
     """
     out = [[] for _ in crops]
-    TH = TILE
     per = 16
     for s in range(0, len(crops), per):
         if on_progress:
             on_progress(s / max(1, len(crops)))
         group = crops[s : s + per]
-        mos = np.zeros((TILE * 4, TILE * 4, 3), np.uint8)
+        mos = np.zeros((TILE_HEIGHT * 4, TILE * 4, 3), np.uint8)
         tiles = []
         for i, c in enumerate(group):
-            t = cv2.resize(c, (TILE, TH), interpolation=cv2.INTER_CUBIC) if c.size else np.zeros((TH, TILE, 3), np.uint8)
-            tiles.append(t)
-            mos[(i // 4) * TH : (i // 4 + 1) * TH, (i % 4) * TILE : (i % 4 + 1) * TILE] = t
+            y, x = (i // 4) * TILE_HEIGHT, (i % 4) * TILE
+            tile = mos[y : y + TILE_HEIGHT, x : x + TILE]
+            if c.size:
+                tile[:] = cv2.resize(c, (TILE, TILE), interpolation=cv2.INTER_CUBIC)[-TILE_HEIGHT:]
+            tiles.append(tile)
         hl, fl = reader.detect(mos, canvas_size=TILE * 4, mag_ratio=1.0, text_threshold=0.35, low_text=0.2, link_threshold=0.3, min_size=8)
         quads = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, x1, y0, y1 in hl[0]] + [list(map(list, q)) for q in fl[0]]
         for q in quads:
             q = np.array(q, np.float32)
             cx, cy = q.mean(0)
-            i = int(cy // TH) * 4 + int(cx // TILE)
+            i = int(cy // TILE_HEIGHT) * 4 + int(cx // TILE)
             if i >= len(group) or i < 0:
                 continue
-            q -= [(i % 4) * TILE, (i // 4) * TH]
+            q -= [(i % 4) * TILE, (i // 4) * TILE_HEIGHT]
             r = _warp_quad(tiles[i].min(axis=2), q)
             if r is not None and r.shape[0] >= 4:
                 out[s + i].append(r)
@@ -332,9 +342,18 @@ def score_candidates(regions, candidates):
     (free text digits, free confidence, candidate log-likelihoods, free-reading
     log-likelihood): one pass gives both the plain read and the scores.
     """
-    import torch
+    # Keep numeric postprocessing on CPU. If the installed Torch backend lacks
+    # an operator, restart the batch on CPU without changing region ownership.
+    if GPU:
+        try:
+            return _score_on_device(regions, candidates, "mps" if GPU == "mps" else "cuda")
+        except RuntimeError as e:
+            print("WARN retrying bumper scoring on CPU: %s" % str(e).splitlines()[0], flush=True)
+    return _score_on_device(regions, candidates, "cpu")
 
-    model = parseq.model
+
+def _score_on_device(regions, candidates, device):
+    model = parseq.model.to(device)
     vocab = model.vocab
     cands = [c for c in candidates if c and all(ch in vocab for ch in c)]
     if not cands or not regions:
@@ -348,6 +367,7 @@ def score_candidates(regions, candidates):
     pad_mask = ~(((gt_in == pad) | (gt_in == eos)).int().cumsum(-1) > 0)  # (C, L)
     causal = torch.tril(torch.ones(L, L, dtype=torch.bool))
     C = len(cands)
+    allowed = torch.tensor([i for i, ch in enumerate(vocab) if ch.isdigit()] + [eos])
     imgs = []
     for r in regions:
         g = cv2.resize(r, None, fx=32.0 / r.shape[0], fy=32.0 / r.shape[0], interpolation=cv2.INTER_CUBIC)
@@ -355,19 +375,14 @@ def score_candidates(regions, candidates):
     out = []
     with torch.inference_mode():
         for batch in parseq.pre_processor(imgs):
-            batch = batch.to(dtype=next(model.parameters()).dtype)
+            batch = batch.to(device=device, dtype=next(model.parameters()).dtype)
             feats = model.feat_extractor(batch)["features"][:, 1:, :]
-            raw = model.decode_autoregressive(feats).float()
+            raw = model.decode_autoregressive(feats).float().cpu()
             texts = model.postprocessor(raw)
             free = raw.log_softmax(-1)  # (B, T, V)
-            best = free.max(-1)
-            arg = best.indices
-            is_eos = (arg == eos).int().cumsum(-1)
-            keep = (is_eos == 0) | ((is_eos == 1) & (arg == eos))
-            free_ll = (best.values * keep).sum(-1)  # (B,)
+
             # the same, allowing only digits (and the end): bumpers carry numbers, and a
             # stylised 8 read as "B" must not make every number look unlikely
-            allowed = torch.tensor([i for i, ch in enumerate(vocab) if ch.isdigit()] + [eos])
             dig = free[..., allowed].max(-1)
             d_eos = (allowed[dig.indices] == eos).int().cumsum(-1)
             d_keep = (d_eos == 0) | ((d_eos == 1) & (allowed[dig.indices] == eos))
@@ -377,7 +392,7 @@ def score_candidates(regions, candidates):
             tin = gt_in.repeat(B, 1)
             tout = gt_out.repeat(B, 1)
             mask = (causal.unsqueeze(0) & pad_mask.repeat(B, 1).unsqueeze(1)).unsqueeze(1).int()
-            logits = model.head(model.decode(tin, mem, mask)).float().log_softmax(-1)
+            logits = model.head(model.decode(tin.to(device), mem, mask.to(device))).float().cpu().log_softmax(-1)
             tok = logits.gather(-1, tout.clamp(max=logits.shape[-1] - 1).unsqueeze(-1)).squeeze(-1)
             ll = (tok * (tout != pad)).sum(-1).view(B, C)
             for i in range(B):
@@ -405,6 +420,8 @@ if MODE == "prepare":
     by_fid = {}
     for k, b in enumerate(boxes):
         by_fid.setdefault(int(b[0]), []).append(k)
+    # Keep compact copies. A view would keep the entire decoded frame alive
+    # for every sampled instant until CRAFT finishes.
     crops, crop_box_ids = [], []
     index = 0
     last_report = 0.0
@@ -423,7 +440,7 @@ if MODE == "prepare":
         if not ok:
             break
         for k in by_fid[fid]:
-            crops.append(crop_box(frame, boxes[k][1:]))
+            crops.append(crop_box(frame, boxes[k][1:]).copy())
             crop_box_ids.append(k)
         if time.time() - last_report >= 0.5:
             last_report = time.time()
@@ -525,7 +542,7 @@ for fid in sorted(need):
                 cs[1] += c[1]
                 cs[2] += 1
             if (track_id, fid) in sampled:
-                crops.append(crop_box(frame, xyxy))
+                crops.append(crop_box(frame, xyxy).copy())
                 crop_owners.append((track_id, fid))
         done += 1
     now = time.time()

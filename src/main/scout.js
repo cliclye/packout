@@ -68,28 +68,36 @@ class Line {
 
 // ------------------------------------------------------ pose estimation -----
 
-/** Binary-searches the robot's field Y (0..1) between the four field corners. */
-function estimateYcoord(robot, topLeft, topRight, bottomLeft, bottomRight, iterations, bound0, bound1) {
-  if (iterations === 0) return (bound0 + bound1) / 2;
-
-  if (!Line.fromPoints(topLeft, topRight).isAbove(robot)) return null;
-  if (Line.fromPoints(bottomLeft, bottomRight).isAbove(robot)) return null;
-
+// The calibration fixes every subdivision line. Build each visited branch
+// once per video, preserving the Java binary search and its boundary checks.
+function makeAxisLookup(topLeft, topRight, bottomLeft, bottomRight, iterations, bound0, bound1) {
+  const mid = (bound0 + bound1) / 2;
+  if (iterations === 0) return () => mid;
+  const top = Line.fromPoints(topLeft, topRight);
+  const bottom = Line.fromPoints(bottomLeft, bottomRight);
   const lineLeft = Line.fromPoints(topLeft, bottomRight);
   const lineRight = Line.fromPoints(bottomLeft, topRight);
   const intersect = lineLeft.intersection(lineRight);
-  if (!intersect) return null;
-
+  if (!intersect) return () => null;
   const lineMid = Line.fromPointSlope(intersect, (lineLeft.m + lineRight.m) / 2);
-  const leftIntersect = lineMid.intersection(Line.fromPoints(topLeft, bottomLeft));
-  const rightIntersect = lineMid.intersection(Line.fromPoints(topRight, bottomRight));
-  if (!leftIntersect || !rightIntersect) return null;
+  const left = lineMid.intersection(Line.fromPoints(topLeft, bottomLeft));
+  const right = lineMid.intersection(Line.fromPoints(topRight, bottomRight));
+  if (!left || !right) return () => null;
+  let upper;
+  let lower;
+  return (robot) => {
+    if (!top.isAbove(robot) || bottom.isAbove(robot)) return null;
+    if (!lineMid.isAbove(robot)) {
+      upper ??= makeAxisLookup(topLeft, topRight, left, right, iterations - 1, bound0, mid);
+      return upper(robot);
+    }
+    lower ??= makeAxisLookup(left, right, bottomLeft, bottomRight, iterations - 1, mid, bound1);
+    return lower(robot);
+  };
+}
 
-  const mid = (bound0 + bound1) / 2;
-  if (!lineMid.isAbove(robot)) {
-    return estimateYcoord(robot, topLeft, topRight, leftIntersect, rightIntersect, iterations - 1, bound0, mid);
-  }
-  return estimateYcoord(robot, leftIntersect, rightIntersect, bottomLeft, bottomRight, iterations - 1, mid, bound1);
+function estimateYcoord(robot, topLeft, topRight, bottomLeft, bottomRight, iterations, bound0, bound1) {
+  return makeAxisLookup(topLeft, topRight, bottomLeft, bottomRight, iterations, bound0, bound1)(robot);
 }
 
 function estimateXcoord(robot, topLeft, topRight, bottomLeft, bottomRight, iterations, bound0, bound1) {
@@ -173,6 +181,8 @@ function extractFrames(detections, calibration, teleopStartSec = 0, opts = {}) {
   const TR = new Point(cal.topRight.x, cal.topRight.y, 0);
   const BR = new Point(cal.bottomRight.x, cal.bottomRight.y, 0);
 
+  const lookupY = makeAxisLookup(TL, TR, BL, BR, 10, 0, 1);
+  const lookupX = makeAxisLookup(TR.invert(), BR.invert(), TL.invert(), BL.invert(), 10, 0, 1);
   const frames = [];
   const frameTimes = [];
   const autoFrames = new Set();
@@ -217,10 +227,10 @@ function extractFrames(detections, calibration, teleopStartSec = 0, opts = {}) {
     const cy = yAnchor / det.frame_height;
     const time = det.frame_id / det.frame_fps;
     const probe = new Point(cx, cy, time);
-    const x = estimateXcoord(probe, TL, TR, BL, BR, 10, 0, 1);
-    const y = estimateYcoord(probe, TL, TR, BL, BR, 10, 0, 1);
-    if (x !== null && y !== null) {
-      const pt = new Point(x, y, time);
+    const invX = lookupX(probe.invert());
+    const y = lookupY(probe);
+    if (invX !== null && y !== null) {
+      const pt = new Point(1 - invX, y, time);
       pt.conf = Number.isFinite(det.confidence) ? det.confidence : 0;
       pt.w = (det.x_max - det.x_min) / det.frame_width;
       if (Array.isArray(det.feat)) pt.f = det.feat; // colour signature from appearance.py, when present

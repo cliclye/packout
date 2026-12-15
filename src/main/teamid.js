@@ -34,7 +34,7 @@ function nearestFrame(frameTimes, t) {
  * `redOnLeft` must be the value the tracking ran with.
  * @returns [{ id: robot.team, boxes: [[frameId, x0, y0, x1, y1], ...], start: box on its starting spot }]
  */
-function collectTrackBoxes(result, frames, frameTimes, { perTrack = 40, maxDist = 0.04, redOnLeft = true } = {}) {
+function collectTrackBoxes(result, frames, frameTimes, { perTrack = 40, maxDist = 0.04, redOnLeft = true, fids = null } = {}) {
   // scout.js stores paths mirrored (x and y) when red is on the left of the video
   const unmirror = (v) => (redOnLeft ? 1 - v : v);
   const dist = (p, h) => Math.hypot(p.x - unmirror(h.x), (p.y - unmirror(h.y)) / 2);
@@ -44,6 +44,8 @@ function collectTrackBoxes(result, frames, frameTimes, { perTrack = 40, maxDist 
     for (const h of robot.history) {
       const i = nearestFrame(frameTimes, h.time);
       if (i === undefined || Math.abs(frameTimes[i] - h.time) > 0.1) continue;
+      // Whole-match verification needs only frames with saved OCR scores.
+      if (fids && !fids.has(frames[i]?.[0]?.fid)) continue;
       if (!byFrame.has(i)) byFrame.set(i, []);
       byFrame.get(i).push({ r, h });
     }
@@ -431,7 +433,9 @@ function resolveLabels(robots, see, { switchCost = 2, anyCost = 6, ...opts } = {
   const pairs = [];
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) pairs.push([i, j]);
   const pairOf = (a, b) => pairs.findIndex(([i, j]) => (i === a && j === b) || (i === b && j === a));
-  const swapTo = perms.map((p) => pairs.map(([i, j]) => {
+  // Every event traverses these same transitions. Store them contiguously
+  // by swap so the inner loop can walk the 720 possible states in order.
+  const swapTo = pairs.map(([i, j]) => Int32Array.from(perms, (p) => {
     const q = p.slice();
     [q[i], q[j]] = [q[j], q[i]];
     return index.get(q.join(','));
@@ -457,20 +461,22 @@ function resolveLabels(robots, see, { switchCost = 2, anyCost = 6, ...opts } = {
   const S = perms.length;
   let score = new Float64Array(S).fill(-Infinity);
   score[index.get([...Array(n).keys()].join(','))] = 0;
+  let next = new Float64Array(S);
   const steps = []; // one per swap step: { time, back } (back[s] = ordering before, or -1)
   const relax = (time, swaps, cost) => {
-    const next = Float64Array.from(score);
+    next.set(score);
     const back = new Int32Array(S).fill(-1);
-    for (let s2 = 0; s2 < S; s2++) {
-      for (const p of swaps) {
-        const s1 = swapTo[s2][p];
+    for (const p of swaps) {
+      const prev = swapTo[p];
+      for (let s2 = 0; s2 < S; s2++) {
+        const s1 = prev[s2];
         if (score[s1] - cost > next[s2]) {
           next[s2] = score[s1] - cost;
           back[s2] = s1;
         }
       }
     }
-    score = next;
+    [score, next] = [next, score];
     steps.push({ time, back });
   };
   for (const ev of events) {

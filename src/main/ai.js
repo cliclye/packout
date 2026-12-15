@@ -835,12 +835,13 @@ const BUMPER_EVERY = 10;
 function bumperBoxes(detections) {
   const first = new Map();
   for (const d of detections) {
+    if (d.class_name !== 'Robot') continue;
     const b = Math.floor((d.frame_id - 1) / BUMPER_EVERY);
     if (!first.has(b) || d.frame_id < first.get(b)) first.set(b, d.frame_id);
   }
   const keep = new Set(first.values());
   return detections
-    .filter((d) => keep.has(d.frame_id))
+    .filter((d) => d.class_name === 'Robot' && keep.has(d.frame_id))
     .map((d) => [d.frame_id, Math.round(d.x_min), Math.round(d.y_min), Math.round(d.x_max), Math.round(d.y_max)])
     .sort((a, b) => a[0] - b[0]);
 }
@@ -902,32 +903,28 @@ async function scoreBumperText(id, teams) {
  * numbers (teamid.verifyIdentities). Uses the bumper text saved for the video, so
  * tracking again is quick.
  */
-async function verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft }) {
+async function verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft, fps }) {
   const progress = (value, detail) => emit({ runId: id, job: 'track', type: 'progress', value, detail });
   const meta = await ensureBumperText(id, (v) => progress(v * 0.9, 'Finding bumper numbers in the video (once per video)'));
   progress(0.9, 'Checking every robot\'s bumper number through the match');
   const sc = await scoreBumperText(id, teams);
   const key = (b) => b.join(',');
   const byBox = new Map();
+  const fids = new Set();
   for (const [k, lls, free] of sc.scores) {
+    fids.add(meta.boxes[k][0]);
     const kk = key(meta.boxes[k]);
     if (!byBox.has(kk)) byBox.set(kk, []);
     byBox.get(kk).push([lls, free]);
   }
   const scores = {};
-  for (const t of teamid.collectTrackBoxes(result, frames, frameTimes, { perTrack: 1e6, redOnLeft })) {
+  for (const t of teamid.collectTrackBoxes(result, frames, frameTimes, { perTrack: 1e6, redOnLeft, fids })) {
     scores[t.id] = [];
     for (const b of t.boxes) for (const [lls, free] of byBox.get(key(b)) || []) scores[t.id].push([b[0], lls, free]);
   }
   const C = sc.candidates;
-  const fps = detectionFps(id);
   const see = Object.fromEntries(result.robots.map((r) => [r.team, teamid.sightings(r.team, C, C, scores, { fps })]));
   return teamid.verifyIdentities(result.robots, see);
-}
-
-function detectionFps(id) {
-  const d = loadDetections(id);
-  return (d[0] && d[0].frame_fps) || 30;
 }
 
 async function trackRun(id, params) {
@@ -951,7 +948,7 @@ async function trackRun(id, params) {
     const sixTeams = teams.length === 6 && teams.every((t) => /^\d{1,5}$/.test(String(t).trim())) && new Set(teams.map(String)).size === 6;
     if (params.verify !== false && sixTeams) {
       try {
-        verify = await verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft });
+        verify = await verifyTracks(id, result, teams, { frames, frameTimes, redOnLeft, fps: detections[0]?.frame_fps || 30 });
         result.robots = verify.robots;
       } catch (e) {
         if (/Cancelled/.test(e.message)) throw e;

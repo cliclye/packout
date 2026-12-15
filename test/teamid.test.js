@@ -3,6 +3,19 @@
 const assert = require('assert');
 const T = require('../src/main/teamid');
 
+// Restricting verification to frames with OCR must preserve box ownership,
+// including nonconsecutive frame IDs and the flipped field orientation.
+{
+  const ids = [61, 63, 75];
+  const times = [1, 1.03, 1.23];
+  const frames = ids.map((fid) => [{ fid, x: 0.7, y: 0.8, box: [10, 20, 40, 60] }]);
+  const robots = [0.3, 0.32].map((x, team) => ({ team, history: times.map((time) => ({ time, x, y: 0.2 })) }));
+  const all = T.collectTrackBoxes({ robots }, frames, times);
+  const subset = T.collectTrackBoxes({ robots }, frames, times, { fids: new Set([63]) });
+  assert.deepStrictEqual(subset[0].boxes, [all[0].boxes[1]]);
+  assert.deepStrictEqual(subset[1].boxes, []);
+}
+
 // Real overlay tokens read from a 2026 PNW championship broadcast (Qualification 18).
 const overlay = require('./fixtures/overlay-tokens.json');
 assert.deepStrictEqual(T.parseMatchName(overlay.flatMap((f) => f.tokens.map((t) => t.text))), { level: 'qm', number: 18, label: 'Qualification 18' });

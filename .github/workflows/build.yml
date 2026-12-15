@@ -40,8 +40,11 @@ jobs:
         shell: bash
         run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
 
-      - name: Verify tracker against reference data
-        run: node -e "require('./src/main/scout')"
+      - name: Benchmark tracking and test team identification
+        run: |
+          node test/track-sim.test.js
+          node test/track-sim.test.js 8 --no-color
+          node test/teamid.test.js
 
       - name: Build installers
         run: npm run make

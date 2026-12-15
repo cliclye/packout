@@ -22,10 +22,11 @@
 const { hungarian } = require('./hungarian');
 
 const DEFAULTS = {
-  accelSigma: 0.2,     // field-widths / s^2 (a robot reaching ~0.25 fw/s in about a second)
+  accelSigma: 0.45,     // field-widths / s^2 (a robot reaching ~0.25 fw/s in about a second)
   measSigmaU: 0.012,   // detection noise, field widths
   measSigmaV: 0.008,
   gate: 16,            // Mahalanobis^2 gate (2 dof, p ~ 3e-4)
+  missCost: 16,        // reject a bad match even when no other robot wants the box
   sizeWeight: 12,      // cost of a robot's box width changing by a factor e
   featWeight: 3,       // cost of a robot's colour signature differing by featSigma on average
   featSigma: 0.12,
@@ -79,6 +80,7 @@ class Track {
     this.width = start.w || 0;
     this.feat = start.f ? start.f.slice() : null;
     this.time = start.time;
+    this.lastSeen = start.time;
     this.missed = 0;
     this.log = []; // per frame: filtered + predicted state for the smoother
     this.snapshot(start.time, true, null);
@@ -90,7 +92,7 @@ class Track {
     const q = this.cfg.accelSigma ** 2;
     // A robot nobody has seen for a while has probably stopped or been pushed
     // around; bleed off the velocity so the prediction does not fly away.
-    if (this.missed * dt > this.cfg.coastDamping) {
+    if (this.time - this.lastSeen > this.cfg.coastDamping) {
       const k = Math.exp(-dt / 0.6);
       this.u.v *= k;
       this.v.v *= k;
@@ -148,6 +150,7 @@ class Track {
     } else if (det.f && !this.feat) {
       this.feat = det.f.slice();
     }
+    this.lastSeen = this.time;
     this.missed = 0;
   }
 
@@ -178,7 +181,7 @@ function confScale(det) {
 function dedupe(dets, minDist) {
   const kept = [];
   for (const d of dets) {
-    if (kept.some((k) => Math.hypot(k.x - d.x, (k.y - d.y) / 2) < minDist)) continue;
+    if (kept.some((k) => (k.x - d.x) ** 2 + ((k.y - d.y) / 2) ** 2 < minDist ** 2)) continue;
     kept.push(d);
   }
   return kept;
@@ -215,6 +218,26 @@ function trackOffline(frames, starts, teams, startIndex, autoFrames, opts = {}) 
   }));
 }
 
+// If row minima are distinct, they already form an optimal assignment.
+// Capped entries are interchangeable misses, including in rectangular matrices.
+function associate(cost, miss) {
+  const used = new Set();
+  const result = [];
+  for (const row of cost) {
+    let j = -1;
+    let best = miss;
+    for (let i = 0; i < row.length; i++) {
+      if (row[i] < best) { j = i; best = row[i]; }
+    }
+    if (j >= 0 && used.has(j)) {
+      return hungarian(cost).map((col, k) => (col >= 0 && cost[k][col] < miss ? col : -1));
+    }
+    if (j >= 0) used.add(j);
+    result.push(j);
+  }
+  return result;
+}
+
 /** Greedy frame-by-frame association with a Kalman filter per robot. */
 function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
   const tracks = starts.map((s, i) => new Track(teams[i], s, cfg));
@@ -233,19 +256,21 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
       pv: tr.v.p, vv: tr.v.v, b: [tr.v.P00, tr.v.P01, tr.v.P11],
     }));
 
-    const BIG = 1e6;
-    // Bumper colour is the surest sign of which robot is which: a red robot's
-    // track never takes a clearly blue box, however close it is.
+    // A coasting track has a broad gate. Include the uncertainty penalty
+    // from the Gaussian likelihood so it cannot cheaply steal a visible robot.
     const cost = tracks.map((tr) => {
       const own = cfg.colourVeto ? tr.alliance() : null;
+      const uncertainty = Math.min(8, Math.log1p(tr.u.P00 / cfg.measSigmaU ** 2)
+        + Math.log1p(tr.v.P00 / cfg.measSigmaV ** 2));
       return dets.map((d) => {
         const m = tr.mahalanobis(d);
-        if (m > cfg.gate) return BIG;
+        if (m > cfg.gate) return cfg.missCost;
         const other = own && colourOf(d.f, cfg.colourClear);
-        return m + tr.sizeCost(d) + tr.featCost(d) + (other && other !== own ? cfg.colourVeto : 0);
+        const veto = other && other !== own ? cfg.colourVeto : 0;
+        return Math.min(cfg.missCost, m + uncertainty + tr.sizeCost(d) + tr.featCost(d) + veto);
       });
     });
-    const asg = hungarian(cost).map((j, k) => (j >= 0 && cost[k][j] < BIG ? j : -1));
+    const asg = associate(cost, cfg.missCost);
     if (cfg.onFrame) cfg.onFrame(i, time, asg, dets, tracks);
     tracks.forEach((tr, k) => {
       if (asg[k] >= 0) tr.update(dets[asg[k]]);
@@ -275,8 +300,8 @@ function smoothAxis(log, axis) {
     const [P00, P01, P11] = f[key[2]];
     const [Q00, Q01, Q11] = pr[key[2]]; // predicted covariance at k+1
     // C = P F^T Pp^-1 with F = [[1, dt], [0, 1]]
-    const m00 = P00 + dt * P01; const m01 = P01 + dt * P11; // (P F^T)[0][*]
-    const m10 = P01; const m11 = P11; // (P F^T)[1][*]
+    const m00 = P00 + dt * P01; const m01 = P01; // (P F^T)[0][*]
+    const m10 = P01 + dt * P11; const m11 = P11; // (P F^T)[1][*]
     const det = Q00 * Q11 - Q01 * Q01;
     if (!(Math.abs(det) > 1e-18)) { ps[k] = f[key[0]]; vs[k] = f[key[1]]; continue; }
     const i00 = Q11 / det; const i01 = -Q01 / det; const i11 = Q00 / det;

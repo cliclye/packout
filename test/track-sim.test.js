@@ -122,7 +122,7 @@ function score(history, truthTrack, others, t0) {
   let k = 0;
   const errs = [];
   let idWrong = 0; let n = 0; let stale = 0;
-  for (const tp of truthTrack) {
+  for (const [index, tp] of truthTrack.entries()) {
     if (tp.time < t0) continue;
     while (k + 1 < history.length && history[k + 1].time <= tp.time) k++;
     const h = history[k];
@@ -130,7 +130,7 @@ function score(history, truthTrack, others, t0) {
     const e = Math.hypot(h.x - tp.u, (h.y - tp.v * 2) / 2);
     errs.push(e); n++;
     if (tp.time - h.time > 0.1) stale++;
-    const nearestOther = Math.min(...others.map((o) => Math.hypot(h.x - o[truthTrack.indexOf(tp)].u, (h.y - o[truthTrack.indexOf(tp)].v * 2) / 2)));
+    const nearestOther = Math.min(...others.map((o) => Math.hypot(h.x - o[index].u, (h.y - o[index].v * 2) / 2)));
     if (e > 0.05 && nearestOther < e) idWrong++;
   }
   errs.sort((a, b) => a - b);
@@ -147,6 +147,7 @@ function score(history, truthTrack, others, t0) {
 }
 
 const seeds = Number(process.argv[2]) || 8;
+const timings = [];
 const agg = { legacy: [], improved: [] };
 for (let s = 1; s <= seeds; s++) {
   const { truth, frames, frameTimes } = simulate(s * 101);
@@ -155,8 +156,12 @@ for (let s = 1; s <= seeds; s++) {
     const teams = ['a', 'b', 'c', 'd', 'e', 'f'];
     let res;
     try {
+      const start = performance.now();
       res = scout.trackRobots(frames, autoFrames, teams, { redOnLeft: false, legacy, frameTimes, tracker: TRACKER });
-    } catch (e) { console.log('seed', s, legacy ? 'legacy' : 'improved', 'failed:', e.message); continue; }
+      if (!legacy) timings.push(performance.now() - start);
+    } catch (e) {
+      throw new Error(`Seed ${s}, ${legacy ? 'legacy' : 'improved'} tracker failed`, { cause: e });
+    }
     // The tracker numbers robots by detection order at the start; map each to the nearest true robot there.
     const first = frameTimes[res.firstFrameIndex];
     const at = (i) => truth[i].reduce((best, p) => (Math.abs(p.time - first) < Math.abs(best.time - first) ? p : best));
@@ -172,6 +177,9 @@ for (let s = 1; s <= seeds; s++) {
 }
 const avg = (rows, k) => rows.reduce((a, r) => a + r[k], 0) / rows.length;
 console.log(`seeds=${seeds}, robots scored per tracker: ${agg.improved.length}`);
+assert.strictEqual(agg.improved.length, seeds * 6);
+timings.sort((a, b) => a - b);
+console.log('Median tracking time per match (ms)', timings[Math.floor(timings.length / 2)].toFixed(1));
 console.log('metric                 legacy    improved');
 const out = {};
 for (const [k, label] of [['mean', 'mean error (fw)'], ['p95', '95% error (fw)'], ['idWrong', 'wrong-robot time'], ['stale', 'stale (>0.1s) time'], ['jumps', 'jumps >0.03/robot'], ['samples', 'samples/robot']]) {
@@ -182,11 +190,29 @@ for (const [k, label] of [['mean', 'mean error (fw)'], ['p95', '95% error (fw)']
 assert(out.mean[1] < out.mean[0], 'improved tracker should have lower mean error');
 assert(out.idWrong[1] <= out.idWrong[0], 'improved tracker should not swap robots more');
 assert(out.jumps[1] <= out.jumps[0], 'improved tracker should not jump more');
-// Bumper colour keeps red and blue robots apart (Dec 2026: 0.162 -> 0.115 mean error,
-// 0.50 -> 0.33 wrong-robot time). Fail if that is lost.
-if (WITH_COLOR && !TRACKER && !process.env.OFF) {
-  assert(out.mean[1] < 0.13, `mean error regressed: ${out.mean[1]}`);
-  assert(out.idWrong[1] < 0.37, `wrong-robot time regressed: ${out.idWrong[1]}`);
+// Pin the accuracy budget to the standard eight matches. Smaller samples
+// can have very different occlusions and are useful for quick experiments.
+if (seeds === 8 && !TRACKER && !process.env.OFF) {
+  assert(out.mean[1] < (WITH_COLOR ? 0.08 : 0.25), `mean error regressed: ${out.mean[1]}`);
+  assert(out.idWrong[1] < (WITH_COLOR ? 0.22 : 0.65), `wrong-robot time regressed: ${out.idWrong[1]}`);
+  assert(out.stale[1] < 0.005, 'accuracy must not come from losing tracks');
+}
+// A stray box at the right position but implausible size must not pull a
+// track off target. Two nearby tracks competing for one box can only use it once.
+{
+  const { trackOffline } = require('../src/main/track2');
+  const point = (x, time, w = 0.05) => ({ x, y: 0.4, time, w, conf: 0.95 });
+  const frames = [
+    [point(0.3, 0), point(0.34, 0)],
+    [point(0.3, 0.04, 0.25)],
+    [point(0.33, 0.08)],
+    [point(0.3, 0.12), point(0.34, 0.12)],
+  ];
+  const matches = [];
+  trackOffline(frames, frames[0], ['A', 'B'], 0, new Set(), {
+    onFrame: (i, time, assignment) => matches.push(assignment),
+  });
+  assert.deepStrictEqual(matches, [[-1, -1], [-1, 0], [0, 1]]);
 }
 // A robot hidden for 5 s: its position for the whole gap is a guess, so all of it is
 // marked lost (not drawn, not imported). A 1 s blink is short enough to keep.
