@@ -266,7 +266,7 @@ export default function Trace() {
       setCalibTouched(Boolean(r.calibration || settings.fieldCalibration));
       if (r.calibration) setCorners(r.calibration);
       else if (settings.fieldCalibration) setCorners(settings.fieldCalibration);
-      if (r.teams) setSlots(r.teams);
+      if (Array.isArray(r.teams) && r.teams.length === 6) setSlots(r.teams.map((v) => (v == null ? '' : String(v))));
       else setSlots(['', '', '', '', '', '']);
       if (typeof r.redOnLeft === 'boolean') setRedOnLeft(r.redOnLeft);
       setMatchStart(r.matchStart ? String(r.matchStart) : '');
@@ -622,7 +622,7 @@ export default function Trace() {
         setAutoTeams({ busy: false, value: 0, detail: '', error: res.message, result: null });
         return;
       }
-      setSlots(res.slots);
+      setSlots(res.slots.map((v) => (v == null ? '' : String(v))));
       setRedOnLeft(res.redOnLeft);
       if (res.detectedStart) { setMatchStart(String(res.detectedStart.time)); setStartInfo(res.detectedStart); }
       if (res.match && res.match.level === 'qm' && !matchLabel) setMatchLabel(String(res.match.number));
@@ -635,21 +635,35 @@ export default function Trace() {
   const auto = autoTeams.result;
   const SOURCE_TEXT = { schedule: 'from your loaded schedule', overlay: 'read from the score overlay', typed: 'from the numbers you typed' };
 
-  const slotCard = (title, color, offset) => (
-    <div className={`alliance-box ${color}`}>
-      <h4>{title}</h4>
+  const slotAlliance = (idx) => {
+    const ta = auto && auto.teamAlliances;
+    const num = String(slots[idx] || '').trim();
+    return ta ? (ta.red.includes(num) ? 'red' : ta.blue.includes(num) ? 'blue' : null) : null;
+  };
+  const slotCard = (title, color, offset) => {
+    // Robots can have crossed the field when the video starts: then a side holds both colours.
+    const mixed = [0, 1, 2].some((i) => { const a = slotAlliance(offset + i); return a && a !== color; });
+    return (
+    <div className={`alliance-box ${mixed ? '' : color}`}>
+      <h4>{title}{mixed && <span className="muted" style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 500 }}> · mixed — robots had crossed sides; the bar shows each team’s alliance</span>}</h4>
       <div className="team-inputs">
         {[2, 1, 0].map((i, row) => {
           const idx = offset + i;
           const noShow = slots[idx].trim() === 'no_show';
           const thumb = auto && auto.thumbs ? auto.thumbs[idx] : null;
           const check = auto && !auto.sure[idx];
+          // the alliance of the number in this slot, and the bumper colour of the robot there
+          const num = slots[idx].trim();
+          const team = slotAlliance(idx);
+          const bumper = auto && auto.bumpers ? auto.bumpers[idx] : null;
+          const clash = Boolean(team && bumper && team !== bumper);
           return (
             <div className={`slot ${thumb ? 'with-photo' : ''}`} key={i}>
               <span>{i + 1}</span>
               {thumb && <img className="slot-photo" src={mediaUrl(thumb)} alt={`Robot starting in spot ${i + 1}`} title="This robot at the start of the match" />}
               <div className="row grow">
-                <input className="input grow" style={slotErrors[idx] === 'invalid' ? { borderColor: 'var(--danger)' } : check ? { borderColor: 'var(--warn)' } : null} value={noShow ? 'no_show' : slots[idx]} disabled={noShow} placeholder={i === 0 ? 'closest to camera' : i === 2 ? 'furthest' : ''} onChange={(e) => setSlots((s) => s.map((v, j) => (j === idx ? e.target.value : v)))} />
+                {team && <span className={`slot-alliance ${team}`} title={`${team === 'red' ? 'Red' : 'Blue'} alliance team${bumper ? ` — bumpers look ${bumper}` : ''}`} />}
+                <input className="input grow" title={clash ? `This robot's bumpers look ${bumper}, but ${num} is on the ${team} alliance` : undefined} style={slotErrors[idx] === 'invalid' || clash ? { borderColor: 'var(--danger)' } : check ? { borderColor: 'var(--warn)' } : null} value={noShow ? 'no_show' : slots[idx]} disabled={noShow} placeholder={i === 0 ? 'closest to camera' : i === 2 ? 'furthest' : ''} onChange={(e) => setSlots((s) => s.map((v, j) => (j === idx ? e.target.value : v)))} />
                 {auto && (
                   <span className="slot-swap">
                     <button type="button" className="icon-btn" title="Swap with the robot above" aria-label="Swap with the robot above" disabled={row === 0} onClick={() => swapSlots(idx, idx + 1)}><Icon name="arrowRight" size={13} style={{ transform: 'rotate(-90deg)' }} /></button>
@@ -663,7 +677,8 @@ export default function Trace() {
         })}
       </div>
     </div>
-  );
+    );
+  };
 
   const trackPanel = run && (
     <div className="grid-main">
@@ -705,6 +720,20 @@ export default function Trace() {
                 {auto.sure.every(Boolean)
                   ? 'Every robot was matched by its bumper number.'
                   : `${auto.sure.filter((x) => !x).length} robot${auto.sure.filter((x) => !x).length === 1 ? '' : 's'} could not be read clearly — compare the photos with the numbers and use the arrows to swap.`}
+              </div>
+            )}
+            {auto && auto.sharperError && (
+              <div className="notice warn">
+                {auto.sharperError === 'signin'
+                  ? 'YouTube asked to sign in, so the sharper 1080p copy could not be fetched and bumpers were read from the blurrier video. Choose your browser under YouTube sign-in in '
+                  : 'The sharper 1080p copy could not be fetched, so bumpers were read from the blurrier video and fewer numbers were readable. Check your connection, or set YouTube sign-in in '}
+                <button type="button" className="link-btn" onClick={() => store.go('settings')}>Settings</button>, then fill in again.
+              </div>
+            )}
+            {auto && (auto.duplicates || []).length > 0 && (
+              <div className="notice warn">
+                {(auto.duplicates || []).map(([a, b]) => `${a < 3 ? 'Left' : 'Right'} ${(a % 3) + 1} and ${b < 3 ? 'left' : 'right'} ${(b % 3) + 1}`).join('; ')}{' '}
+                started on the same robot (one robot was hidden at the start). Check both photos; the paths for one of them may follow the wrong robot.
               </div>
             )}
             <Field label="Which alliance is on the left side of the video?">

@@ -37,21 +37,43 @@ function nearestFrame(frameTimes, t) {
 function collectTrackBoxes(result, frames, frameTimes, { perTrack = 40, maxDist = 0.04, redOnLeft = true } = {}) {
   // scout.js stores paths mirrored (x and y) when red is on the left of the video
   const unmirror = (v) => (redOnLeft ? 1 - v : v);
-  const tracks = [];
-  for (const robot of result.robots) {
-    const hits = [];
+  const dist = (p, h) => Math.hypot(p.x - unmirror(h.x), (p.y - unmirror(h.y)) / 2);
+  // Every track's position per frame, so each box can go to the one track it belongs to.
+  const byFrame = new Map(); // frame index -> [{ r, h }]
+  result.robots.forEach((robot, r) => {
     for (const h of robot.history) {
       const i = nearestFrame(frameTimes, h.time);
       if (i === undefined || Math.abs(frameTimes[i] - h.time) > 0.1) continue;
-      let best = null;
-      let bestD = maxDist;
-      for (const p of frames[i]) {
-        if (!p.box) continue;
-        const d = Math.hypot(p.x - unmirror(h.x), (p.y - unmirror(h.y)) / 2);
-        if (d < bestD) { bestD = d; best = p; }
-      }
-      if (best) hits.push({ time: h.time, fid: best.fid, box: best.box, area: (best.box[2] - best.box[0]) * (best.box[3] - best.box[1]) });
+      if (!byFrame.has(i)) byFrame.set(i, []);
+      byFrame.get(i).push({ r, h });
     }
+  });
+  // A box belongs to the track nearest to it, and a track takes at most one box per frame.
+  // Without this, a track coasting where no robot was detected grabs its neighbour's box,
+  // and two tracks end up with the same robot's photo and bumper reads.
+  const hitsOf = result.robots.map(() => []);
+  for (const [i, pts] of byFrame) {
+    const pairs = [];
+    for (const p of frames[i]) {
+      if (!p.box) continue;
+      let best = null;
+      for (const pt of pts) {
+        const d = dist(p, pt.h);
+        if (!best || d < best.d) best = { d, pt };
+      }
+      if (best && best.d < maxDist) pairs.push({ d: best.d, p, pt: best.pt });
+    }
+    pairs.sort((x, y) => x.d - y.d);
+    const taken = new Set();
+    for (const { p, pt } of pairs) {
+      if (taken.has(pt.r)) continue;
+      taken.add(pt.r);
+      hitsOf[pt.r].push({ time: pt.h.time, fid: p.fid, box: p.box, area: (p.box[2] - p.box[0]) * (p.box[3] - p.box[1]) });
+    }
+  }
+  const tracks = [];
+  for (const [r, robot] of result.robots.entries()) {
+    const hits = hitsOf[r].sort((x, y) => x.time - y.time);
     if (!hits.length) { tracks.push({ id: robot.team, boxes: [], start: null }); continue; }
     const first = hits[0];
     const t0 = hits[0].time;
@@ -67,6 +89,31 @@ function collectTrackBoxes(result, frames, frameTimes, { perTrack = 40, maxDist 
     tracks.push({ id: robot.team, boxes: [...slices.values()].sort((a, b) => a.fid - b.fid).map(row), start: row(first) });
   }
   return tracks;
+}
+
+/**
+ * Pairs of tracks that start on the same robot: their starting boxes, a few
+ * frames apart, mostly overlap. Happens when one robot is not detected and its
+ * track drifts onto a neighbour; the user then has to check both slots.
+ * @param tracks [{ id, start: [frameId, x0, y0, x1, y1] }]
+ */
+function duplicateStarts(tracks, { maxFrames = 15, minIou = 0.4 } = {}) {
+  const iou = (a, b) => {
+    const w = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    const h = Math.max(0, Math.min(a[4], b[4]) - Math.max(a[2], b[2]));
+    const inter = w * h;
+    const area = (r) => (r[3] - r[1]) * (r[4] - r[2]);
+    return inter > 0 ? inter / (area(a) + area(b) - inter) : 0;
+  };
+  const out = [];
+  for (let i = 0; i < tracks.length; i++) {
+    for (let j = i + 1; j < tracks.length; j++) {
+      const a = tracks[i].start;
+      const b = tracks[j].start;
+      if (a && b && Math.abs(a[0] - b[0]) <= maxFrames && iou(a, b) >= minIou) out.push([tracks[i].id, tracks[j].id]);
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- overlay ---
@@ -224,6 +271,53 @@ function evidence(robots, teams, reads, { fps = 30, startFid = 0, halfLifeSec = 
   return ev;
 }
 
+/** One frame's bumper colour from its [red, blue] vivid-pixel fractions, or null when unclear. */
+function frameColour(red, blue, { min = 0.03, ratio = 2 } = {}) {
+  if (red >= min && red >= ratio * blue) return 'red';
+  if (blue >= min && blue >= ratio * red) return 'blue';
+  return null;
+}
+
+/**
+ * A robot's bumper colour, taken from its first moments (where its photo is
+ * taken and robots stand apart), and the frame where its track starts showing
+ * the other colour for a while: from there the tracker is following a
+ * different robot, so later bumper reads must not count for this one.
+ * @param series [[frameId, red, blue], ...] every frame the reader looked at
+ * @returns { colour: 'red'|'blue'|null, conf: 0..1, cut: frameId|null }
+ */
+function trackColour(series, { fps = 30, startSec = 0.3, flipRun = 6 } = {}) {
+  const xs = (series || []).filter((s) => Array.isArray(s) && s.length >= 3).slice().sort((a, b) => a[0] - b[0]);
+  if (!xs.length) return { colour: null, conf: 0, cut: null };
+  const f0 = xs[0][0];
+  const tagged = xs.map(([fid, r, b]) => ({ fid, c: frameColour(r, b) }));
+  // the first moments (tracks can jump to another robot within half a second),
+  // or the first 5 frames with a clear colour if the start is murky
+  let win = tagged.filter((t) => t.fid - f0 <= startSec * fps && t.c);
+  if (win.length < 3) win = tagged.filter((t) => t.c).slice(0, 5);
+  const red = win.filter((t) => t.c === 'red').length;
+  const blue = win.length - red;
+  if (!win.length || red === blue) return { colour: null, conf: 0, cut: null };
+  const colour = red > blue ? 'red' : 'blue';
+  const conf = (Math.abs(red - blue) / win.length) * Math.min(1, win.length / 5);
+  // first lasting run of the other colour after the start window
+  const lastStart = win[win.length - 1].fid;
+  let run = 0;
+  let cut = null;
+  for (const t of tagged) {
+    if (t.fid <= lastStart || !t.c) continue;
+    if (t.c !== colour) {
+      run += 1;
+      if (run === 1) cut = t.fid;
+      if (run >= flipRun) break;
+    } else {
+      run = 0;
+      cut = null;
+    }
+  }
+  return { colour, conf: Math.round(conf * 100) / 100, cut: run >= flipRun ? cut : null };
+}
+
 function permutations(xs, k = xs.length) {
   if (k === 0) return [[]];
   return xs.flatMap((x, i) => permutations([...xs.slice(0, i), ...xs.slice(i + 1)], k - 1).map((p) => [x, ...p]));
@@ -234,7 +328,8 @@ function permutations(xs, k = xs.length) {
  * @param robots     robot ids (P0..P5)
  * @param alliances  { red: [3 numbers], blue: [3 numbers] }
  * @param reads      { robotId: [[digits, conf, frameId], ...] }
- * @param colours    { robotId: [redFraction, blueFraction] } bumper colour at the start
+ * @param colours    { robotId: { colour, conf } } bumper colour at the start (from trackColour),
+ *                   or the older { robotId: [redFraction, blueFraction] }
  * @returns { robotId: { team, alliance, score, sure } }
  */
 function assignAll(robots, alliances, reads, colours, opts = {}) {
@@ -242,13 +337,18 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
   const blue = alliances.blue.map(String);
   const teams = [...red, ...blue];
   const ev = evidence(robots, teams, reads, opts);
-  const colourOf = (r) => {
+  const info = (r) => {
     const c = colours && colours[r];
-    if (!c) return null;
-    return c[0] > c[1] ? 'red' : c[1] > c[0] ? 'blue' : null;
+    if (!c) return { colour: null, conf: 0 };
+    if (Array.isArray(c)) return { colour: frameColour(c[0], c[1], { min: 0.02, ratio: 1.5 }), conf: 0.5 };
+    return { colour: c.colour || null, conf: c.conf ?? 0.5 };
   };
-  const penalty = opts.colourPenalty ?? 3;
-  const score = (r, t) => ev[r][t] - (colourOf(r) && !(colourOf(r) === 'red' ? red : blue).includes(t) ? penalty : 0);
+  const colourOf = (r) => info(r).colour;
+  // Bumper colour is near-certain, so a robot only gets the other alliance's
+  // number when there are more robots of one colour than that alliance has
+  // teams (a duplicated track), and then the least clearly coloured one does.
+  const penalty = (r) => opts.colourPenalty ?? 1000 * (0.5 + info(r).conf);
+  const score = (r, t) => ev[r][t] - (colourOf(r) && !(colourOf(r) === 'red' ? red : blue).includes(t) ? penalty(r) : 0);
   let best = null;
   for (const perm of permutations(teams, Math.min(robots.length, teams.length))) {
     const total = perm.reduce((a, t, i) => a + score(robots[i], t), 0);
@@ -262,9 +362,11 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
     out[r] = {
       team,
       alliance: team ? (red.includes(team) ? 'red' : 'blue') : colourOf(r),
+      bumper: colourOf(r),
       score: Math.round(own * 100) / 100,
-      // its own bumper reads clearly name this team
-      sure: Boolean(team) && own >= (opts.sureMin ?? 1) && own >= (opts.sureRatio ?? 3) * Math.max(other, 0.05),
+      // its own bumper reads clearly name this team, and the bumper colour agrees
+      sure: Boolean(team) && own >= (opts.sureMin ?? 1) && own >= (opts.sureRatio ?? 3) * Math.max(other, 0.05)
+        && !(colourOf(r) && colourOf(r) !== (red.includes(team) ? 'red' : 'blue')),
     };
   });
   // Process of elimination: when two robots of an alliance are sure (and the
@@ -286,4 +388,4 @@ function assignSide(robots, teams, reads, opts = {}) {
   return res;
 }
 
-module.exports = { collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };
+module.exports = { frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };

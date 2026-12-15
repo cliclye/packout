@@ -384,3 +384,6 @@ body, .sidebar, .card, .stat, .input, .select, .search, .btn, .chip, .badge, .te
 .slot-swap .icon-btn:disabled { opacity: .25; cursor: default; }
 .slot.with-photo { grid-template-columns: 26px 64px 1fr; }
 .run-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
+.slot-alliance { width: 6px; align-self: stretch; min-height: 28px; border-radius: 3px; flex: none; }
+.slot-alliance.red { background: var(--red-alliance); }
+.slot-alliance.blue { background: var(--blue-alliance); }

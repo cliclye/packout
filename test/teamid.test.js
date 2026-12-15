@@ -48,6 +48,34 @@ assert.ok(Object.values(none).every((r) => !r.sure));
 const weak = T.assignAll(['P0', 'P1', 'P2'], { red, blue: [] }, { P0: [['254', 0.4, 1], ['971', 0.35, 2]] }, null, {});
 assert.ok(!weak.P0.sure);
 
+// A blue robot must not get a red number just because its reads were wrong (the reported bug):
+// strong reads of a red team on a clearly blue robot lose to the bumper colour.
+const strongWrong = T.assignAll(['P0', 'P1', 'P2', 'P3', 'P4', 'P5'], { red, blue }, { ...reads, P3: Array.from({ length: 40 }, (_, i) => ['971', 0.95, i]) }, { ...colours, P3: { colour: 'blue', conf: 1 } }, { fps: 30 });
+assert.ok(blue.includes(strongWrong.P3.team), `blue robot got ${strongWrong.P3.team}`);
+assert.strictEqual(strongWrong.P3.bumper, 'blue');
+// Four red-looking tracks (one robot tracked twice): only the least clearly red one may take a blue number, and it is not sure.
+const four = T.assignAll(['P0', 'P1', 'P2', 'P3', 'P4', 'P5'], { red, blue }, {}, { P0: { colour: 'red', conf: 1 }, P1: { colour: 'red', conf: 1 }, P2: { colour: 'red', conf: 1 }, P5: { colour: 'red', conf: 0.2 }, P3: { colour: 'blue', conf: 1 }, P4: { colour: 'blue', conf: 1 } }, {});
+assert.ok(['P0', 'P1', 'P2', 'P3', 'P4'].every((p) => four[p].alliance === four[p].bumper));
+assert.strictEqual(four.P5.alliance, 'blue');
+assert.ok(!four.P5.sure);
+
+// Colour from the start of a track, and where it jumps to another robot (Q18: P4 starts on a
+// red robot, then the tracker follows blue 955 and 2521).
+const series = [];
+for (let f = 451; f < 466; f++) series.push([f, 0.3, 0.01]);
+for (let f = 466; f < 560; f++) series.push([f, 0.01, 0.25]);
+const tc = T.trackColour(series, { fps: 30 });
+assert.strictEqual(tc.colour, 'red');
+assert.strictEqual(tc.cut, 466, `cut ${tc.cut}`);
+// A few stray frames of the other colour (a neighbour's bumper in the box) are not a jump.
+const noisy = series.slice(0, 15).concat([[466, 0.01, 0.3], [467, 0.01, 0.3], [468, 0.3, 0.01]], Array.from({ length: 30 }, (_, i) => [469 + i, 0.3, 0.02]));
+assert.deepStrictEqual(T.trackColour(noisy, { fps: 30 }).cut, null);
+assert.strictEqual(T.trackColour([[1, 0.01, 0.01]], {}).colour, null);
+
+// Q18: P0 and P5 start on the same robot two frames apart; P1 is elsewhere.
+assert.deepStrictEqual(T.duplicateStarts([{ id: 'P0', start: [499, 577, 251, 645, 322] }, { id: 'P1', start: [439, 275, 224, 340, 290] }, { id: 'P5', start: [497, 578, 251, 646, 321] }]), [['P0', 'P5']]);
+assert.deepStrictEqual(T.duplicateStarts([{ id: 'P0', start: [100, 0, 0, 50, 50] }, { id: 'P1', start: [400, 0, 0, 50, 50] }]), [], 'same place, much later: not a duplicate');
+
 // Side from bumper colour of the crops.
 assert.strictEqual(T.redStartsLeftFromCrops({ P0: [0.3, 0.02], P1: [0.25, 0.05], P2: [0.2, 0.1], P3: [0.02, 0.3], P4: [0.05, 0.2], P5: [0.03, 0.25] }), true);
 assert.strictEqual(T.redStartsLeftFromCrops({}), null);

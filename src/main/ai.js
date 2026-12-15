@@ -598,6 +598,7 @@ async function identifyTeams(id, params) {
 
   // A sharper copy just for reading bumpers: 1080p digits are 1.5x larger than the 720p used for detection.
   let readVideo = null;
+  let sharperError = null;
   if (run.sourceType === 'url' && !params.skipHd) {
     const hd = fs.readdirSync(runDir(id)).find((f) => f.startsWith('read-hd.') && !f.endsWith('.part'));
     if (hd) readVideo = path.join(runDir(id), hd);
@@ -608,6 +609,7 @@ async function identifyTeams(id, params) {
       } catch (e) {
         if (/Cancelled/.test(e.message)) throw e;
         readVideo = null; // bad internet or no 1080p: read from the detection video
+        sharperError = /sign in|not a bot|cookies/i.test(e.message) ? 'signin' : 'failed';
       }
     }
   }
@@ -686,9 +688,23 @@ async function identifyTeams(id, params) {
   // 4. Every robot at once: bumper colour picks the alliance, near-exact bumper reads the number,
   //    and elimination settles the last robot of each colour.
   const fps = detections[0]?.frame_fps || 30;
-  const assigned = teamid.assignAll(placeholders, alliances, read.reads || {}, read.colours || {}, { fps, startFid });
-  const leftRed = ['P0', 'P1', 'P2'].filter((p) => assigned[p].alliance === 'red').length;
-  const sideFromColour = Object.keys(read.colours || {}).length >= 4;
+  // Each robot's colour comes from its start; once its bumpers turn the other colour the
+  // tracker has jumped to a different robot, so reads from there on are dropped.
+  const colours = {};
+  const reads = {};
+  for (const p of placeholders) {
+    const series = read.colour_series && read.colour_series[p];
+    const c = series && series.length ? teamid.trackColour(series, { fps }) : null;
+    if (c && c.colour) colours[p] = c;
+    else if (read.colours && read.colours[p]) colours[p] = read.colours[p];
+    reads[p] = (read.reads?.[p] || []).filter((x) => !(c && c.cut != null && x[2] != null && x[2] >= c.cut));
+  }
+  const assigned = teamid.assignAll(placeholders, alliances, reads, colours, { fps, startFid });
+  // Two tracks on one robot: neither slot can be trusted until the user checks the photos.
+  const duplicates = teamid.duplicateStarts(early);
+  for (const pair of duplicates) for (const p of pair) if (assigned[p]) assigned[p].sure = false;
+  const leftRed = ['P0', 'P1', 'P2'].filter((p) => (assigned[p].bumper || assigned[p].alliance) === 'red').length;
+  const sideFromColour = Object.keys(colours).length >= 4;
   if (sideFromColour) redOnLeft = leftRed >= 2;
 
   const all = assigned;
@@ -696,12 +712,18 @@ async function identifyTeams(id, params) {
     ok: true,
     slots: placeholders.map((p) => all[p].team),
     sure: placeholders.map((p) => all[p].sure),
+    // per slot: the alliance of the team placed there, and the bumper colour seen at the start
+    alliances: placeholders.map((p) => all[p].alliance || null),
+    teamAlliances: { red: alliances.red.map(String), blue: alliances.blue.map(String) },
+    duplicates: duplicates.map((pair) => pair.map((p) => placeholders.indexOf(p))),
+    bumpers: placeholders.map((p) => all[p].bumper || null),
     redOnLeft,
     sideFromColour,
     match,
     source,
     reads: Object.fromEntries(placeholders.map((p) => [p, all[p].score])),
     sharper: Boolean(readVideo),
+    sharperError, // why the 1080p reading copy could not be fetched (null if not tried or fine)
     detectedStart,
     reader: read.reader,
     thumbs: placeholders.map((p) => (read.thumbs && read.thumbs[p]) || null),

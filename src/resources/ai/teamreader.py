@@ -20,6 +20,7 @@ Output (--output out.json):
   { "overlay": [{ "frame", "tokens": [{ "text", "conf", "x", "y", "w", "h", "bg" }] }],
     "reads": { track_id: [[digits, conf, frame_id], ...] },
     "colours": { track_id: [red_fraction, blue_fraction] },   # bumper colour in the first frames
+    "colour_series": { track_id: [[frame_id, red_fraction, blue_fraction], ...] },  # every read frame
     "thumbs": { track_id: path }, "reader": "parseq" | "easyocr" }
 
 Prints `PROGRESS done total` and `DONE seconds`. Weights live in --models
@@ -259,6 +260,7 @@ if not total:
 overlay, regions, owners = [], [], []
 thumbs = {}
 colour_sum = {tr["id"]: [0.0, 0.0, 0] for tr in job.get("tracks", [])}
+colour_series = {tr["id"]: [] for tr in job.get("tracks", [])}
 first_fid = {tr["id"]: (tr["early"][0][0] if tr.get("early") else None) for tr in job.get("tracks", [])}
 done = 0
 last_report = 0.0
@@ -281,13 +283,14 @@ for fid in sorted(need):
             thumbs[payload[0]] = save_thumb(frame, payload[1], payload[0])
         else:
             track_id, xyxy = payload
-            if first_fid[track_id] is not None and fid - first_fid[track_id] <= colour_frames:
-                c = bumper_colour(frame, xyxy)
-                if c:
-                    cs = colour_sum[track_id]
-                    cs[0] += c[0]
-                    cs[1] += c[1]
-                    cs[2] += 1
+            c = bumper_colour(frame, xyxy)
+            if c:
+                colour_series[track_id].append([fid, round(c[0], 4), round(c[1], 4)])
+            if c and first_fid[track_id] is not None and fid - first_fid[track_id] <= colour_frames:
+                cs = colour_sum[track_id]
+                cs[0] += c[0]
+                cs[1] += c[1]
+                cs[2] += 1
             for r in text_regions(crop_box(frame, xyxy)):
                 regions.append(r)
                 owners.append((track_id, fid))
@@ -306,7 +309,7 @@ for (track_id, fid), (digits, conf) in zip(owners, read_batch(regions)):
 colours = {k: [round(v[0] / v[2], 4), round(v[1] / v[2], 4)] for k, v in colour_sum.items() if v[2]}
 tmp = args.output + ".tmp"
 with open(tmp, "w", encoding="utf-8") as fh:
-    json.dump({"overlay": overlay, "reads": reads, "colours": colours, "thumbs": thumbs, "reader": "parseq" if parseq is not None else "easyocr"}, fh)
+    json.dump({"overlay": overlay, "reads": reads, "colours": colours, "colour_series": colour_series, "thumbs": thumbs, "reader": "parseq" if parseq is not None else "easyocr"}, fh)
 os.replace(tmp, args.output)
 print("PROGRESS %d %d" % (total, total), flush=True)
 print("DONE %.1f" % (time.time() - start), flush=True)
