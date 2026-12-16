@@ -185,4 +185,14 @@ assert.strictEqual(M.fromMotion(moving, times), null);
   assert.strictEqual(ok.unconfirmed.A, 0);
 }
 
+// Hidden segments cannot silently enter CSVs or fill gaps in imported paths.
+{
+  const { usablePoint, resamplePath } = require('../src/shared/pathData');
+  const history = Array.from({ length: 51 }, (_, i) => ({
+    time: i / 10, x: i / 100, y: 0.3, lost: i > 10 && i < 25, unconfirmed: i >= 25 && i < 40,
+  }));
+  const kept = history.filter(usablePoint);
+  assert.strictEqual(kept.length, 22);
+  assert(resamplePath(kept).every((s) => s.time <= 1 || s.time >= 4));
+}
 console.log('ok - team identification and match start');

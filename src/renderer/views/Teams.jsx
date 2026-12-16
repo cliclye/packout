@@ -20,7 +20,7 @@ export default function Teams() {
     return list;
   }, [summaries, search, sort]);
 
-  const selected = selectedTeam && summaries.some((s) => s.teamNumber === selectedTeam) ? selectedTeam : rows[0]?.teamNumber;
+  const selected = selectedTeam && rows.some((s) => s.teamNumber === selectedTeam) ? selectedTeam : rows[0]?.teamNumber;
 
   if (summaries.length === 0) {
     return (
@@ -49,13 +49,13 @@ export default function Teams() {
                     <div className="name">Team {s.teamNumber}</div>
                     <div className="sub"><RoleTag role={s.role} /><span>{s.matchCount} match{s.matchCount === 1 ? '' : 'es'}</span></div>
                   </div>
-                  <div className="metric"><span>Pick</span><strong>{fmt(s.pickScore)}</strong></div>
+                  <div className="metric"><span>{sort === 'avg' ? 'Avg pts' : 'Pick'}</span><strong>{fmt(sort === 'avg' ? s.averageScore : s.pickScore)}</strong></div>
                 </button>
               ))}
               {rows.length === 0 && <p className="muted pad">No teams match “{search}”.</p>}
             </div>
           </div>
-          <div className="sticky"><TeamDetail teamNumber={selected} /></div>
+          <div className="sticky">{selected && <TeamDetail teamNumber={selected} />}</div>
         </div>
       </div>
     </div>

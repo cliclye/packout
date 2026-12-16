@@ -121,7 +121,6 @@ html.mac .titlebar { height: 28px; }
   height: var(--control-h); padding: 0 15px; border-radius: 10px; border: 1px solid transparent;
   cursor: pointer; font-weight: 600; font-size: 13.5px; white-space: nowrap; -webkit-app-region: no-drag;
 }
-.btn:active:not(:disabled) { transform: translateY(1px); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
 .btn-primary { background: var(--accent); color: var(--accent-ink); }

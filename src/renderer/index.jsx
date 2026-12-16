@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import './styles/theme.css';
 import './styles/base.css';
 import './styles/pages.css';
+import './styles/workspace.css';
+import './motion';
 import App from './App.jsx';
 
 if (/Mac/i.test(navigator.platform)) document.documentElement.classList.add('mac');

@@ -6,7 +6,7 @@ import { Badge, Button, Card, Empty, Field, Icon, LogBox, PageHeader, Progress, 
 import Calibration from '../components/Calibration';
 import FieldView, { FieldLegend } from '../components/FieldView';
 import PathReplay from '../components/PathReplay';
-import { resamplePath } from '../../shared/pathData';
+import { resamplePath, usablePoint } from '../../shared/pathData';
 import { byNatural } from '../../shared/models';
 
 const STEPS = [
@@ -449,7 +449,7 @@ export default function Trace() {
   };
 
   const resampled = useMemo(
-    () => (result ? result.robots.map((r, i) => ({ id: `ai:${run.id}:${r.team}`, teamNumber: r.team, matchNumber: matchLabel, source: 'ai', samples: resamplePath(r.history.filter((h) => !h.unconfirmed && !h.lost)), raw: r.history.length, color: ROBOT_COLORS[i % ROBOT_COLORS.length] })) : []),
+    () => (result ? result.robots.map((r, i) => ({ id: `ai:${run.id}:${r.team}`, teamNumber: r.team, matchNumber: matchLabel, source: 'ai', samples: resamplePath(r.history.filter(usablePoint)), raw: r.history.length, color: ROBOT_COLORS[i % ROBOT_COLORS.length] })) : []),
     [result, matchLabel, run?.id]
   );
   // The tracker already emits one sample per video frame; replay uses them as-is so motion is smooth.
@@ -461,9 +461,20 @@ export default function Trace() {
   const schedTeams = new Set(comp.schedule.flatMap((m) => [...(m.redTeams || []), ...(m.blueTeams || [])].map(String)));
   const otherEvent = Boolean(videoTeams && schedTeams.size && videoTeams.filter((t) => schedTeams.has(t)).length < 3);
 
-  const doImport = () => {
+  const confirmIdentities = async (teams) => {
+    const weak = teams.filter((team) => (result.verify?.checks?.[team] || 0) < 2);
+    if (!weak.length) return true;
+    return confirmDialog({
+      title: 'Check robot identities',
+      message: `Fewer than two matching bumper reads for ${weak.join(', ')}. Check these labels against the video or hide those robots before continuing.`,
+      confirmLabel: 'Use these labels',
+    });
+  };
+
+  const doImport = async () => {
     const toImport = resampled.filter((r) => r.samples.length > 1 && !hidden.has(r.id));
     if (!toImport.length) return store.toast('Nothing to import — every robot is hidden or has no path.', 'warn');
+    if (!await confirmIdentities(toImport.map((r) => r.teamNumber))) return;
     store.addPathRuns(toImport.map(({ raw, color, ...rest }) => rest), `AI trace imported: ${toImport.length} robot path(s)${matchLabel ? ` for match ${matchLabel}` : ''}`);
     api.ai.update(run.id, { matchNumber: matchLabel }).catch(() => {});
     setImported(true);
@@ -472,9 +483,12 @@ export default function Trace() {
 
   const exportCsvs = async () => {
     try {
+      const robots = result.robots.filter((r, i) => !hidden.has(resampled[i].id) && r.history.filter(usablePoint).length > 1);
+      if (!robots.length) return store.toast('No visible paths to export.', 'warn');
+      if (!await confirmIdentities(robots.map((r) => r.team))) return;
       const dirs = await api.dialog.folders();
       if (!dirs.length) return;
-      const files = await api.ai.saveCsv({ robots: result.robots, dir: dirs[0] });
+      const files = await api.ai.saveCsv({ robots, dir: dirs[0] });
       store.toast(`Wrote ${files.length} CSV file${files.length === 1 ? '' : 's'} (AIScout format)`, 'success');
     } catch (e) {
       store.toast(e.message, 'error');
@@ -815,31 +829,34 @@ export default function Trace() {
         {viewMode === 'heat' && hidden.size < resampled.length && <p className="muted" style={{ marginTop: 6 }}>Combined time spent by {resampled.length - hidden.size} selected robot{resampled.length - hidden.size === 1 ? '' : 's'}. Toggle robots on the right to compare.</p>}
       </Card>
       <div className="col">
-        <Card title="Robots">
+        <Card title="Track quality" subtitle="Select a robot to include or hide its path.">
           <div className="list">
-            {resampled.map((r) => {
-              const dur = r.samples.length ? r.samples[r.samples.length - 1].time - r.samples[0].time : 0;
+            {resampled.map((r, i) => {
+              const history = result.robots[i].history;
+              const kept = history.filter(usablePoint);
+              const observed = kept.filter((h) => !h.est).length;
+              const percent = (n) => 100 * n / Math.max(1, history.length);
               const off = hidden.has(r.id);
+              const reads = result.verify?.checks?.[r.teamNumber] || 0;
               return (
-                <button key={r.id} type="button" className={`run-row ${off ? '' : 'selected'}`} onClick={() => setHidden((h) => { const n = new Set(h); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}>
-                  <span className="row"><i className="swatch" style={{ background: r.color }} /><strong>Team {r.teamNumber}</strong></span>
-                  <span className="muted">{r.raw} samples · {fmt(dur, 0)}s</span>
+                <button key={r.id} type="button" aria-pressed={!off} className="quality-row" onClick={() => setHidden((h) => {
+                  const n = new Set(h);
+                  if (off) n.delete(r.id); else n.add(r.id);
+                  return n;
+                })}>
+                  <span className="row"><i className="swatch" style={{ background: r.color }} /><strong>Team {r.teamNumber}</strong>
+                    <span className="grow" />
+                    <Badge tone={reads < 2 ? 'warn' : 'neutral'}>{reads < 2 ? 'Check ID' : reads + ' reads'}</Badge>
+                    <Icon name={off ? 'plus' : 'check'} size={16} />
+                  </span>
+                  <span className="quality-track"><i style={{width: percent(observed) + '%'}} /><i style={{width: percent(kept.length - observed) + '%'}} /></span>
+                  <small>{off ? 'Hidden' : Math.round(percent(observed)) + '% observed'} · {Math.round(percent(kept.length - observed))}% estimated · {Math.round(percent(history.length - kept.length))}% excluded</small>
                 </button>
               );
             })}
           </div>
-          {result.verify && (
-            <div className="notice" style={{ marginTop: 10 }}>
-              <strong>Bumper check:</strong> {Object.values(result.verify.checks || {}).reduce((a, b) => a + b, 0)} bumper reads through the match.{' '}
-              {result.verify.changes.length
-                ? `The tracker mixed up robots ${Math.ceil(result.verify.changes.length / 2)} time${result.verify.changes.length > 2 ? 's' : ''}; those labels were moved back to the right robot.`
-                : 'Every label stayed on its robot.'}
-              {Object.entries(result.verify.unconfirmed || {}).filter(([, s]) => s >= 1).length > 0 && (
-                <> Not confirmed after coming back into view (shown with “?” in the replay, left out of the import):{' '}
-                  {Object.entries(result.verify.unconfirmed).filter(([, s]) => s >= 1).map(([t, s]) => `${t} ${fmt(s, 0)}s`).join(', ')}.</>
-              )}
-            </div>
-          )}
+          <p className="muted quality-note">Bars show the share of each track. Lost and unconfirmed points are excluded from imports and CSVs.</p>
+          {result.verify && <p className="quality-note">{result.verify.changes.length} label changes based on bumper evidence. Review crossings in replay.</p>}
           {result.verifyError && <div className="notice warn" style={{ marginTop: 10 }}>Bumper check didn’t run, so labels may swap after robots pass close or leave the view: {result.verifyError}</div>}
           {resampled.some((r) => r.raw < 60) && <div className="notice warn" style={{ marginTop: 10 }}>One or more robots have very little data. Check the calibration and the team order, then track again.</div>}
         </Card>
@@ -858,7 +875,7 @@ export default function Trace() {
             ) : null}
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <Button variant="primary" icon="check" onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
-              <Button icon="file" onClick={exportCsvs}>Export CSVs…</Button>
+              <Button icon="file" onClick={exportCsvs}>Export visible CSVs…</Button>
               <Button variant="ghost" icon="arrowLeft" onClick={() => setStep('track')}>Adjust</Button>
             </div>
           </div>

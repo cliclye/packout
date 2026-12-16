@@ -5,6 +5,7 @@ const toolpaths = require('./toolpaths');
 const { isWin, richEnv, findCommand, runProcess, capture, ensureDir, writeFileAtomic } = require('./util');
 const { getSettings } = require('./storage');
 const scout = require('./scout');
+const { usablePoint } = require('../shared/pathData');
 const teamid = require('./teamid');
 const matchstart = require('./matchstart');
 
@@ -978,7 +979,9 @@ function saveCsv({ robots, dir }) {
   const target = dir ? ensureDir(dir) : dataDir();
   for (const r of robots) {
     const file = path.join(target, `${String(r.team).replace(/[^\w-]/g, '')}.csv`);
-    fs.appendFileSync(file, scout.historyToCsv(r.history));
+    const samples = r.history.filter(usablePoint);
+    if (samples.length < 2) continue;
+    fs.appendFileSync(file, scout.historyToCsv(samples));
     written.push(file);
   }
   return written;

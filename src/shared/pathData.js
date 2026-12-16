@@ -153,4 +153,9 @@ function buildHeatGrid(runs, filter, w = 200, h = 120, radius = 6) {
   return { w, h, data: out, max };
 }
 
-module.exports = { MIN_DIST, TIME_STEP, MAX_GAP, isGap, parsePathCsv, resamplePath, startedLeft, buildHeatGrid, distance };
+// Imported and exported paths must omit the same uncertain intervals.
+function usablePoint(point) {
+  return !point.lost && !point.unconfirmed;
+}
+
+module.exports = { usablePoint, MIN_DIST, TIME_STEP, MAX_GAP, isGap, parsePathCsv, resamplePath, startedLeft, buildHeatGrid, distance };

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api } from './api';
-import { store, useApp, useCurrent } from './store';
+import { store, useApp, useCurrent, useSummaries } from './store';
 import { Button, DialogHost, Empty, Field, Icon, Logo, Modal, Toasts, confirmDialog } from './components/ui';
 import CompetitionModal from './components/CompetitionModal';
 import Home from './views/Home';
@@ -25,38 +25,64 @@ const paged = (C) =>
     return <div className="page"><div className="page-inner"><C /></div></div>;
   };
 
-/**
- * Navigation: a handful of sections, each holding one or more pages shown as
- * tabs. Page ids are the same ones store.go() has always used, so every
- * "open X" link in the app keeps working.
- */
-const SECTIONS = [
-  { id: 'home', label: 'Home', icon: 'dashboard', pages: [{ id: 'dashboard', label: 'Home', view: Home }] },
-  { id: 'event', label: 'Event', icon: 'pulse', pages: [{ id: 'event', label: 'Event', view: Event }] },
-  { id: 'plan', label: 'Game Plan', icon: 'crosshair', pages: [{ id: 'strategy', label: 'Game Plan', view: Strategy }] },
-  {
-    id: 'teams', label: 'Teams', icon: 'users',
-    pages: [
-      { id: 'teams', label: 'All teams', view: Teams },
-      { id: 'deepdive', label: 'Deep dive', view: paged(DeepDive) },
-      { id: 'compare', label: 'Compare', view: paged(Compare) },
-      { id: 'analysis', label: 'Charts', view: Analysis },
-      { id: 'pit', label: 'Pit scouting', view: Pit },
-    ],
-  },
-  { id: 'picklist', label: 'Picklist', icon: 'picklist', pages: [{ id: 'picklist', label: 'Picklist', view: Picklist }] },
-  {
-    id: 'video', label: 'Video', icon: 'film',
-    pages: [
-      { id: 'film', label: 'Film review', view: Film },
-      { id: 'trace', label: 'AI trace', view: Trace },
-    ],
-  },
-  { id: 'data', label: 'Import & Sync', icon: 'sync', pages: [{ id: 'sync', label: 'Import & Sync', view: Sync }] },
+const groups = [
+  ['Overview', [['dashboard', 'Overview', 'dashboard', Home]]],
+  ['Competition', [
+    ['event', 'Event live', 'pulse', Event],
+    ['strategy', 'Game plan', 'crosshair', Strategy],
+    ['picklist', 'Picklist', 'picklist', Picklist],
+  ]],
+  ['Scouting', [
+    ['teams', 'Teams', 'users', Teams],
+    ['pit', 'Pit scouting', 'wrench', Pit],
+    ['deepdive', 'Deep dive', 'layers', paged(DeepDive)],
+    ['compare', 'Compare', 'sliders', paged(Compare)],
+    ['analysis', 'Charts', 'chart', Analysis],
+  ]],
+  ['Media', [
+    ['film', 'Film review', 'film', Film],
+    ['trace', 'AI Trace', 'route', Trace],
+  ]],
+  ['Sync', [['sync', 'Import & sync', 'sync', Sync]]],
+  ['Workspace', [
+    ['settings', 'Settings', 'sliders', Settings],
+  ]],
 ];
-const SETTINGS = { id: 'settings', label: 'Settings', icon: 'sliders', pages: [{ id: 'settings', label: 'Settings', view: Settings }] };
-const ALL_SECTIONS = [...SECTIONS, SETTINGS];
-const sectionOf = (page) => ALL_SECTIONS.find((s) => s.pages.some((p) => p.id === page)) || SECTIONS[0];
+const pages = groups.flatMap(([group, entries]) => entries.map(([id, label, icon, view]) => ({ group, id, label, icon, view })));
+
+function Jump({ close }) {
+  const [query, setQuery] = useState('');
+  const [index, setIndex] = useState(0);
+  const teams = useSummaries();
+  const items = [...pages, ...teams.map(({ teamNumber }) => ({
+    label: 'Team ' + teamNumber, teamNumber, icon: 'users', id: 'teams',
+  }))].filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 9);
+  const go = (item) => {
+    if (!item) return;
+    if (item.teamNumber) store.setSelectedTeam(item.teamNumber);
+    store.go(item.id);
+    close();
+  };
+  return (
+    <Modal title="Go to a page or team" onClose={close}>
+      <input autoFocus className="input" aria-label="Find a page or team" placeholder="Type a page or team number" value={query}
+        onChange={(e) => { setQuery(e.target.value); setIndex(0); }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') go(items[index]);
+          if (items.length && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+            e.preventDefault();
+            setIndex((index + items.length + (e.key === 'ArrowDown' ? 1 : -1)) % items.length);
+          }
+        }} />
+      <div className="jump-results">
+        {items.map((item, i) => <button key={item.teamNumber || item.id} className={index === i ? 'chosen' : ''} onClick={() => go(item)}>
+          <Icon name={item.icon} size={16} />{item.label}
+        </button>)}
+        {!items.length && <p className="muted pad">No matching teams or pages</p>}
+      </div>
+    </Modal>
+  );
+}
 
 function CompSwitcher({ onNew }) {
   const { competitions, currentId } = useApp();
@@ -129,62 +155,57 @@ function CompSwitcher({ onNew }) {
   );
 }
 
-function Sidebar({ onNew, lastPage }) {
-  const { page, saveState, settings } = useApp();
-  const active = sectionOf(page).id;
+function Navigation({ entry, onNew }) {
+  const { saveState, settings } = useApp();
   const theme = settings.theme || 'system';
   const nextTheme = { system: 'light', light: 'dark', dark: 'system' }[theme];
-  const open = (sec) => store.go(lastPage.current[sec.id] || sec.pages[0].id);
-  return (
-    <aside className="sidebar">
-      <div className="brand drag">
-        <Logo size={26} />
-        <span>Packout</span>
-      </div>
-      <CompSwitcher onNew={onNew} />
-      <nav className="nav" aria-label="Sections">
-        {SECTIONS.map((sec) => (
-          <button key={sec.id} type="button" className={`nav-item ${active === sec.id ? 'active' : ''}`} aria-current={active === sec.id ? 'page' : undefined} onClick={() => open(sec)}>
-            <Icon name={sec.icon} size={18} />
-            <span>{sec.label}</span>
-          </button>
-        ))}
+  const sections = pages.filter(p => p.group === entry.group);
+  const lastPage = useRef({});
+  useEffect(() => {
+    lastPage.current[entry.group] = entry.id;
+  }, [entry]);
+  const [jump, setJump] = useState(false);
+  useEffect(() => {
+    const key = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !document.querySelector('[role=dialog]')) {
+        e.preventDefault();
+        setJump(true);
+      }
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, []);
+  return <>
+    <header className="topbar drag">
+      <div className="brand"><Logo size={30} />Packout</div>
+      <nav aria-label="Sections">
+        {groups.filter(([name]) => name !== 'Workspace').map(([name, [[id,,icon]]]) =>
+          <button key={name} aria-current={entry.group === name ? 'true' : undefined} onClick={() => store.go(lastPage.current[name] || id)}>
+            <Icon name={icon} size={16}/>{name}
+          </button>)}
       </nav>
-      <UpdateNotice />
-      <div className="sidebar-foot">
-        <button type="button" className={`nav-item ${active === 'settings' ? 'active' : ''}`} onClick={() => store.go('settings')}>
-          <Icon name="sliders" size={18} />
-          <span>Settings</span>
+      <div className="utilities">
+        <button title="Find page or team (⌘/Ctrl K)" onClick={() => setJump(true)}><Icon name="search" size={18}/></button>
+        <button title={`Theme: ${theme} (click for ${nextTheme})`} aria-label="Change theme" onClick={() => store.updateSettings({ theme: nextTheme })}>
+          <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'layers'} size={18}/>
         </button>
-        <div className="sidebar-status">
-          <span className={`save-state ${saveState}`} title="Your data is stored locally on this computer">
-            <i /> {saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved on this computer'}
-          </span>
-          <button type="button" className="icon-btn" title={`Theme: ${theme} (click for ${nextTheme})`} aria-label="Change theme" onClick={() => store.updateSettings({ theme: nextTheme })}>
-            <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'layers'} size={16} />
-          </button>
-        </div>
+        <button title="Settings" aria-current={entry.id === 'settings' ? 'page' : undefined} onClick={() => store.go('settings')}><Icon name="sliders" size={18}/></button>
       </div>
-    </aside>
-  );
-}
-
-function SectionHead({ section, page }) {
-  const tabs = section.pages.length > 1;
-  return (
-    <header className={`section-head drag ${tabs ? '' : 'no-tabs'}`}>
-      <div className="section-title"><h1>{section.label}</h1></div>
-      {tabs && (
-        <div className="tabs" role="tablist" aria-label={section.label}>
-          {section.pages.map((p) => (
-            <button key={p.id} type="button" role="tab" aria-selected={p.id === page} className={`tab ${p.id === page ? 'active' : ''}`} style={{ WebkitAppRegion: 'no-drag' }} onClick={() => store.go(p.id)}>
-              {p.label}
-            </button>
-          ))}
-        </div>
-      )}
     </header>
-  );
+    <div className="section-head">
+      <h1>{sections.length > 1 ? entry.group : entry.label}</h1>
+      {sections.length > 1 && <nav aria-label={entry.group}>
+        {sections.map(p => <button key={p.id} aria-current={entry.id === p.id ? 'page' : undefined} onClick={() => store.go(p.id)}>{p.label}</button>)}
+      </nav>}
+      <span className={`save-state ${saveState}`} title="Saved locally on this computer">
+        <i />{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved'}
+      </span>
+      <CompSwitcher onNew={onNew}/>
+      {entry.id === 'dashboard' && <Button variant="primary" icon="pulse" onClick={() => store.go('event')}>Event live</Button>}
+    </div>
+    <UpdateNotice />
+    {jump && <Jump close={() => setJump(false)} />}
+  </>;
 }
 
 export default function App() {
@@ -193,7 +214,6 @@ export default function App() {
   const [showNew, setShowNew] = useState(false);
   const bootstrapped = useRef(false);
   const autoPrompted = useRef(false);
-  const lastPage = useRef({});
 
   useEffect(() => {
     store.init();
@@ -241,17 +261,14 @@ export default function App() {
   if (!ready) return <div className="boot"><Logo size={44} /></div>;
   if (!settings.onboardingDone) return <><Onboarding /><Toasts /></>;
 
-  const section = sectionOf(page);
-  const entry = section.pages.find((p) => p.id === page) || section.pages[0];
-  lastPage.current[section.id] = entry.id;
+  const entry = pages.find((p) => p.id === page) || pages[0];
   const View = entry.view;
-  const needsComp = !comp && section.id !== 'settings';
+  const needsComp = !comp && entry.id !== 'settings';
 
   return (
     <div className="app">
-      <Sidebar onNew={() => setShowNew(true)} lastPage={lastPage} />
-      <main className="main">
-        <div className="titlebar drag" />
+      <Navigation entry={entry} onNew={() => setShowNew(true)} />
+      <main className="main" data-view={entry.id}>
         {needsComp ? (
           <div className="page-center">
             <Empty
@@ -262,10 +279,7 @@ export default function App() {
             />
           </div>
         ) : (
-          <>
-            <SectionHead section={section} page={entry.id} />
-            <View key={`${entry.id}:${comp?.id || ''}`} />
-          </>
+          <View key={`${entry.id}:${comp?.id || ''}`} />
         )}
       </main>
       {showNew && <CompetitionModal onClose={() => setShowNew(false)} />}

@@ -201,9 +201,7 @@ html.mac .review-full { padding-top: 40px; }
 .table .row-worst td:first-child { box-shadow: inset 3px 0 var(--warn); }
 .table.compare td.best-cell { color: var(--ok); font-weight: 700; }
 
-/* ================= motion =================
- * Kept deliberately quiet: one quick fade per page, short chart reveals,
- * nothing staggered or bouncing. Respects reduced-motion. */
+/* ================= motion ================= */
 :root { --ease: cubic-bezier(.2, .8, .2, 1); --ease-in-out: cubic-bezier(.65, 0, .35, 1); }
 @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 @keyframes pageIn { from { opacity: 0; } }
@@ -212,13 +210,36 @@ html.mac .review-full { padding-top: 40px; }
 @keyframes draw { from { stroke-dashoffset: 1; } }
 @keyframes radarIn { from { opacity: 0; transform: scale(.6); } }
 @keyframes dotPop { from { opacity: 0; } }
-@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } }
 
-body, .sidebar, .card, .stat, .input, .select, .search, .btn, .chip, .badge, .team-row, .nav-item, .run-row, .popover-item, .segmented button, .pit-open, .barrow, .icon-btn, .tab {
-  transition: background-color .15s var(--ease), border-color .15s var(--ease), color .15s var(--ease), box-shadow .15s var(--ease);
+@keyframes openPanel {
+  from { opacity: 0; translate: 0 7px; scale: .975; }
+  70% { scale: 1.004; }
 }
-.page-body { animation: pageIn .18s ease both; }
-.tab-body { animation: pageIn .18s ease both; }
+@media (prefers-reduced-motion: no-preference) {
+  body, .section-head, .card, .stat, .input, .select, .search, .chip, .badge,
+  .metric-tile, .chart-panel, .step .bubble, .step-line, .segmented,
+  .modal, .popover, .table td, .table th, .team-row, .run-row {
+    transition: background-color .18s, border-color .18s, color .15s, box-shadow .18s;
+  }
+  button, [role="button"], .step.clickable {
+    transition: background-color .16s, border-color .16s, color .14s, box-shadow .18s,
+      transform .18s var(--ease), opacity .15s, scale .09s var(--ease);
+  }
+  button:enabled:active, .step.clickable:active { scale: .955; }
+  :is(.metric-tile, .quick, .quality-row, .leaders > button, .acc-banner, .team-row):enabled:active,
+  [role="button"]:active:not(:has(button:active)) { scale: .985; }
+  /* Fade the scroll container without transforming fixed-position overlays. */
+  .main > .page, .page-center, .tab-body, .stepper + * { animation: pageIn .2s var(--ease); }
+  .section-head nav, .onboard-steps + .stack { animation: rise .22s var(--ease); }
+  .metric-tile, .chart-panel { animation: rise .26s var(--ease); }
+  .leaders i { transform-origin: left; animation: grow .44s var(--ease); }
+  .score-plot svg { animation: pageIn .38s var(--ease); }
+  .efficiency rect { animation: pageIn .24s var(--ease) backwards; }
+  .modal, .popover, .toast { animation: openPanel .24s var(--ease); }
+  .popover { transform-origin: top right; }
+  .modal-backdrop { animation: pageIn .16s ease; }
+  .review-full { animation: rise .2s var(--ease); }
+}
 
 /* sliding segmented thumb */
 .segmented { position: relative; }
@@ -236,13 +257,6 @@ body, .sidebar, .card, .stat, .input, .select, .search, .btn, .chip, .badge, .te
 .radar-series { animation: radarIn .45s var(--ease) both; }
 .dist .seg { transform-origin: left; animation: grow .5s var(--ease) both; }
 .progress > div { transition: width .3s var(--ease); }
-
-/* overlays */
-.modal-backdrop { animation: pageIn .15s ease both; }
-.modal { animation: rise .18s var(--ease) both; }
-.popover { animation: rise .12s var(--ease) both; }
-.toast { animation: toastIn .2s var(--ease) both; }
-.review-full { animation: rise .2s var(--ease) both; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }

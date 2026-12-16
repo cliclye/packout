@@ -78,6 +78,10 @@ class Track {
     this.u = new Axis(start.x, 0, cfg.measSigmaU ** 2, 0.05);
     this.v = new Axis(start.y / 2, 0, cfg.measSigmaV ** 2, 0.05);
     this.width = start.w || 0;
+    // Keep a long-term reference alongside the recent colour average.
+    // A few overlapping boxes should not erase a robot's appearance.
+    this.signature = start.f?.slice();
+    this.trusted = 1;
     this.feat = start.f ? start.f.slice() : null;
     this.time = start.time;
     this.lastSeen = start.time;
@@ -122,7 +126,10 @@ class Track {
   featCost(det) {
     if (!this.feat || !det.f || det.f.length !== this.feat.length) return 0;
     let sum = 0;
-    for (let i = 0; i < this.feat.length; i++) sum += ((det.f[i] - this.feat[i]) / this.cfg.featSigma) ** 2;
+    for (let i = 0; i < this.feat.length; i++) {
+      const reference = (this.feat[i] + (this.signature?.[i] ?? this.feat[i])) / 2;
+      sum += ((det.f[i] - reference) / this.cfg.featSigma) ** 2;
+    }
     return (this.cfg.featWeight * sum) / this.feat.length;
   }
 
@@ -146,7 +153,12 @@ class Track {
     this.v.update(det.y / 2, this.cfg.measSigmaV ** 2 / s);
     if (det.w > 0) this.width = this.width > 0 ? 0.8 * this.width + 0.2 * det.w : det.w;
     if (det.f && this.feat && det.f.length === this.feat.length) {
-      for (let i = 0; i < this.feat.length; i++) this.feat[i] = 0.9 * this.feat[i] + 0.1 * det.f[i];
+      const trusted = det.conf >= 0.7 && this.signature;
+      if (trusted) this.trusted++;
+      for (let i = 0; i < this.feat.length; i++) {
+        this.feat[i] += 0.1 * (det.f[i] - this.feat[i]);
+        if (trusted) this.signature[i] += (det.f[i] - this.signature[i]) / this.trusted;
+      }
     } else if (det.f && !this.feat) {
       this.feat = det.f.slice();
     }
@@ -200,7 +212,10 @@ function dedupe(dets, minDist) {
  * @returns {{team:string, history:{isAuto:boolean,x:number,y:number,time:number,est:boolean}[]}[]}
  */
 function trackOffline(frames, starts, teams, startIndex, autoFrames, opts = {}) {
-  const cfg = { ...DEFAULTS, ...opts };
+  // With appearance to disambiguate nearby robots we can allow faster
+  // direction changes and carry velocity across longer occlusions.
+  const motion = starts.some((s) => s.f) ? { accelSigma: 0.6, coastDamping: 0.5 } : {};
+  const cfg = { ...DEFAULTS, ...motion, ...opts };
   const { redOnLeft = true, onProgress = null } = opts;
   const frameTime = [];
   let t = frames[startIndex] && frames[startIndex][0] ? frames[startIndex][0].time : 0;
@@ -242,6 +257,7 @@ function associate(cost, miss) {
 function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
   const tracks = starts.map((s, i) => new Track(teams[i], s, cfg));
   const last = frames.length - 1;
+  let unmatched = [];
 
   for (let i = startIndex + 1; i < frames.length; i++) {
     if (onProgress && (i % 250 === 0 || i === last)) onProgress(last > 0 ? i / last : 1);
@@ -263,6 +279,11 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
       const uncertainty = Math.min(8, Math.log1p(tr.u.P00 / cfg.measSigmaU ** 2)
         + Math.log1p(tr.v.P00 / cfg.measSigmaV ** 2));
       return dets.map((d) => {
+        if (tr.signature && time - tr.lastSeen > 0.5 && d.conf < 0.55) {
+          // A faint box needs support from a nearby box in the preceding frame.
+          const nearby = (p) => time - p.time < 0.12 && Math.hypot(p.x - d.x, (p.y - d.y) / 2) < 0.025;
+          if (!unmatched.some(nearby) || tr.featCost(d) > 2) return cfg.missCost;
+        }
         const m = tr.mahalanobis(d);
         if (m > cfg.gate) return cfg.missCost;
         const other = own && colourOf(d.f, cfg.colourClear);
@@ -271,6 +292,7 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
       });
     });
     const asg = associate(cost, cfg.missCost);
+    unmatched = dets.filter((_, j) => !asg.includes(j));
     if (cfg.onFrame) cfg.onFrame(i, time, asg, dets, tracks);
     tracks.forEach((tr, k) => {
       if (asg[k] >= 0) tr.update(dets[asg[k]]);

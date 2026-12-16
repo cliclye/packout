@@ -72,15 +72,7 @@ export function Icon({ name, size = 18, className = '', style }) {
 export function Logo({ size = 28 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
-      <defs>
-        <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#6d83ff" />
-          <stop offset="1" stopColor="#3a4fe0" />
-        </linearGradient>
-      </defs>
-      <rect width="32" height="32" rx="9" fill="url(#lg)" />
-      <path d="M9 22V10h6.2a4 4 0 0 1 0 8H9" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx="22.5" cy="21.5" r="2" fill="#fff" opacity=".85" />
+      <path fill="var(--accent)" d="M1 4h21l8 8-5 9H13l-5 8H1l9-15h11l2-3H5z"/>
     </svg>
   );
 }

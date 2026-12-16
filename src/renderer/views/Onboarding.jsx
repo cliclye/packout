@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api';
 import { store } from '../store';
 import { Button, Icon, Logo } from '../components/ui';
+import FieldArt from '../components/FieldArt';
 import ToolInstaller from '../components/ToolInstaller';
 
 const FEATURES = [
@@ -36,10 +37,10 @@ export default function Onboarding() {
           <div className="onboard-steps">{[0, 1, 2].map((i) => <i key={i} className={i <= step ? 'on' : ''} />)}</div>
           {step === 0 && (
             <div className="stack" style={{ gap: 16 }}>
-              <Logo size={48} />
+              <div className="event-banner welcome"><FieldArt /><div className="row"><Logo size={34} /><strong>Packout</strong></div></div>
               <div>
-                <h1 style={{ fontSize: 28, letterSpacing: '-0.02em' }}>Welcome to Packout</h1>
-                <p className="muted" style={{ fontSize: 15, marginTop: 4 }}>The FRC scouting workstation for picklists, film review and AI robot tracking.</p>
+                <h1 style={{ fontSize: 28, letterSpacing: '-0.02em' }}>Set up your scouting workspace</h1>
+                <p className="muted" style={{ fontSize: 15, marginTop: 4 }}>Choose a competition, bring in scouting records and plan your next match.</p>
               </div>
               <ul className="feature-list">{FEATURES.map(([icon, text]) => <li key={text}><Icon name={icon} size={18} />{text}</li>)}</ul>
               <div><Button variant="primary" icon="arrowRight" onClick={() => setStep(1)}>Get started</Button></div>

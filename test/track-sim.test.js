@@ -2,6 +2,7 @@
  * Synthetic accuracy benchmark for the robot tracker.
  *
  *   node test/track-sim.test.js [seeds=8] [--no-color]
+ *   SEED_OFFSET=72 node test/track-sim.test.js 40  # independent matches
  *   TRACKER='{"gate":20}' overrides tracker settings
  *
  * Simulates six robots (random driving, bumping, pauses) and the detector's
@@ -147,10 +148,11 @@ function score(history, truthTrack, others, t0) {
 }
 
 const seeds = Number(process.argv[2]) || 8;
+const offset = Number(process.env.SEED_OFFSET || 0);
 const timings = [];
 const agg = { legacy: [], improved: [] };
 for (let s = 1; s <= seeds; s++) {
-  const { truth, frames, frameTimes } = simulate(s * 101);
+  const { truth, frames, frameTimes } = simulate((s + offset) * 101);
   const autoFrames = new Set();
   for (const legacy of [true, false]) {
     const teams = ['a', 'b', 'c', 'd', 'e', 'f'];
@@ -192,7 +194,7 @@ assert(out.idWrong[1] <= out.idWrong[0], 'improved tracker should not swap robot
 assert(out.jumps[1] <= out.jumps[0], 'improved tracker should not jump more');
 // Pin the accuracy budget to the standard eight matches. Smaller samples
 // can have very different occlusions and are useful for quick experiments.
-if (seeds === 8 && !TRACKER && !process.env.OFF) {
+if (!offset && seeds === 8 && !TRACKER && !process.env.OFF) {
   assert(out.mean[1] < (WITH_COLOR ? 0.08 : 0.25), `mean error regressed: ${out.mean[1]}`);
   assert(out.idWrong[1] < (WITH_COLOR ? 0.22 : 0.65), `wrong-robot time regressed: ${out.idWrong[1]}`);
   assert(out.stale[1] < 0.005, 'accuracy must not come from losing tracks');
@@ -240,5 +242,20 @@ if (seeds === 8 && !TRACKER && !process.env.OFF) {
   const kept = scout.dropOverlayDetections(dets, { width: 1280, height: 720, overlays: [[0, 465, 1280, 720]] });
   assert.strictEqual(kept.length, 1);
   assert.strictEqual(scout.dropOverlayDetections(dets, { width: 1280, height: 720, overlays: [] }).length, 2);
+}
+
+// After a disappearance, one faint box must not re-establish an identity.
+{
+  const { trackOffline } = require('../src/main/track2');
+  const point = (time, conf) => ({ x: 0.2, y: 0.5, time, conf, f: [0.25, 0, 0.3, 0.4] });
+  const frames = [[point(0, 0.9)], [point(0.75, 0.4)], [point(0.8, 0.9)]];
+  const matched = [];
+  trackOffline(frames, frames[0], ['1'], 0, new Set(), { onFrame: (_, t, assignment) => matched.push(assignment[0]) });
+  assert.deepStrictEqual(matched, [-1, 0]);
+  // A second matching weak sighting is enough to recover the track.
+  matched.length = 0;
+  frames[2] = [point(0.8, 0.4)];
+  trackOffline(frames, frames[0], ['1'], 0, new Set(), { onFrame: (_, t, assignment) => matched.push(assignment[0]) });
+  assert.deepStrictEqual(matched, [-1, 0]);
 }
 console.log('ok');

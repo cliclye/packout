@@ -7,16 +7,16 @@
  */
 :root {
   color-scheme: light;
-  --bg: #f5f6f8;
+  --bg: #f3f3f4;
   --surface: #ffffff;
   --surface-2: #f8f9fb;
   --surface-3: #eef0f4;
   --sidebar: #fbfbfc;
   --border: #e5e7ec;
   --border-strong: #d3d7df;
-  --text: #15181e;
-  --text-2: #4a5263;
-  --text-3: #7c8495;
+  --text: #141416;
+  --text-2: #515158;
+  --text-3: #686873;
   --accent: #3d5afe;
   --accent-hover: #2f4ae6;
   --accent-soft: rgba(61, 90, 254, 0.09);
@@ -39,8 +39,8 @@
   --shadow: 0 1px 3px rgba(16, 24, 40, 0.06), 0 6px 16px rgba(16, 24, 40, 0.04);
   --shadow-lg: 0 20px 50px rgba(16, 24, 40, 0.18);
   --scrim: rgba(12, 14, 20, 0.42);
-  --radius: 14px;
-  --radius-sm: 9px;
+  --radius: 21px;
+  --radius-sm: 12px;
   --control-h: 36px;
   --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', Inter, Roboto, system-ui, sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -49,16 +49,16 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --bg: #0d0f14;
-    --surface: #15181f;
-    --surface-2: #1a1e27;
-    --surface-3: #232835;
+    --bg: #070708;
+    --surface: #151517;
+    --surface-2: #1e1e21;
+    --surface-3: #27272b;
     --sidebar: #111319;
-    --border: #252a36;
-    --border-strong: #343b4b;
-    --text: #eceff5;
-    --text-2: #aeb6c6;
-    --text-3: #7f889b;
+    --border: #303034;
+    --border-strong: #47474f;
+    --text: #fafafa;
+    --text-2: #c8c8cf;
+    --text-3: #a5a5ae;
     --accent: #7088ff;
     --accent-hover: #8597ff;
     --accent-soft: rgba(112, 136, 255, 0.15);
@@ -84,16 +84,16 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #0d0f14;
-  --surface: #15181f;
-  --surface-2: #1a1e27;
-  --surface-3: #232835;
+  --bg: #070708;
+  --surface: #151517;
+  --surface-2: #1e1e21;
+  --surface-3: #27272b;
   --sidebar: #111319;
-  --border: #252a36;
-  --border-strong: #343b4b;
-  --text: #eceff5;
-  --text-2: #aeb6c6;
-  --text-3: #7f889b;
+  --border: #303034;
+  --border-strong: #47474f;
+  --text: #fafafa;
+  --text-2: #c8c8cf;
+  --text-3: #a5a5ae;
   --accent: #7088ff;
   --accent-hover: #8597ff;
   --accent-soft: rgba(112, 136, 255, 0.15);

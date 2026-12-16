@@ -1,8 +1,9 @@
 import React, { useMemo } from 'react';
+import { OverviewCharts, Efficiency } from '../components/OverviewCharts';
 import { api } from '../api';
 import { store, useApp, useCurrent, useSummaries } from '../store';
-import { Badge, Button, Card, Empty, Icon, PageHeader, RoleTag, Stat, fmt, pct } from '../components/ui';
-import { BarList } from '../components/charts';
+import { Badge, Button, Card, Empty, Icon } from '../components/ui';
+
 import { importPaths } from '../lib/importing';
 import { eventMemo, played } from '../lib/tbaLive';
 
@@ -42,7 +43,7 @@ const STEPS = [
 
 const QUICK = [
   { page: 'strategy', icon: 'crosshair', title: 'Game plan', hint: 'Prepare your next match' },
-  { page: 'event', icon: 'pulse', title: 'Event live', hint: 'Scores and predictions' },
+  { page: 'trace', icon: 'route', title: 'AI Trace', hint: 'Track match footage' },
   { page: 'picklist', icon: 'picklist', title: 'Picklist', hint: 'Alliance selection' },
   { page: 'sync', icon: 'sync', title: 'Import data', hint: 'Phones, files, schedule' },
 ];
@@ -74,8 +75,6 @@ export default function Home() {
 
   const steps = STEPS.map((st) => ({ ...st, isDone: st.done(settings, comp) }));
   const setupLeft = steps.filter((s) => !s.isDone).length;
-  const avgEff = summaries.length ? summaries.reduce((a, s) => a + s.shootingEfficiency, 0) / summaries.length : 0;
-  const leader = summaries[0];
   const empty = comp.matches.length === 0 && comp.pits.length === 0;
 
   const rescan = async () => {
@@ -96,17 +95,9 @@ export default function Home() {
   return (
     <div className="page">
       <div className="page-inner">
-        <PageHeader
-          subtitle={<>{comp.name}{comp.eventKey ? <> · <code>{comp.eventKey}</code></> : null}{myTeam ? <> · Team {myTeam}</> : null}</>}
-          actions={
-            <>
-              <Button icon="sync" onClick={rescan}>Rescan folders</Button>
-              {empty && <Button variant="primary" icon="sparkles" onClick={() => store.loadSampleData()}>Load demo data</Button>}
-            </>
-          }
-        />
-
-        <div className="home-hero">
+        {comp.matches.length > 0 && <OverviewCharts comp={comp} summaries={summaries} tracked={summaries.length - info.noPath} />}
+        <div className={comp.matches.length ? 'home-hero has-gauge' : 'home-hero'}>
+          {comp.matches.length > 0 && <Efficiency matches={comp.matches} />}
           {setupLeft > 0 ? (
             <Card title="Get set up" subtitle={`${steps.length - setupLeft} of ${steps.length} done`}>
               <ol className="steps">
@@ -135,7 +126,7 @@ export default function Home() {
               )}
             </Card>
           )}
-          <Card title="Go to">
+          <Card title="Quick actions" actions={<Button icon="sync" size="sm" onClick={rescan}>Rescan folders</Button>}>
             <div className="quick-actions">
               {QUICK.map((q) => (
                 <button key={q.page} type="button" className="quick" onClick={() => store.go(q.page)}>
@@ -145,13 +136,6 @@ export default function Home() {
               ))}
             </div>
           </Card>
-        </div>
-
-        <div className="stat-grid four">
-          <Stat label="Teams" value={summaries.length} hint={`${comp.pits.length} pit profiles`} tone="accent" />
-          <Stat label="Matches scouted" value={comp.matches.length} hint={comp.schedule.length ? `${comp.schedule.length - info.unscouted.length} of ${comp.schedule.length} scheduled matches covered` : 'no schedule loaded'} tone="teal" />
-          <Stat label="Shooting efficiency" value={pct(avgEff)} hint="made ÷ attempted, all teams" tone="ok" />
-          <Stat label="Robot paths" value={comp.paths.length} hint={`${summaries.length - info.noPath} teams tracked`} tone="pink" />
         </div>
 
         {empty ? (
@@ -166,13 +150,6 @@ export default function Home() {
         ) : (
           <div className="grid-main">
             <div className="col">
-              <Card
-                title="Top teams"
-                subtitle={leader ? `Leader: team ${leader.teamNumber} · ${fmt(leader.averageScore)} avg pts · ${pct(leader.shootingEfficiency)} efficiency` : 'By pick score'}
-                actions={<>{leader && <RoleTag role={leader.role} />}<Button size="sm" variant="ghost" onClick={() => store.go('picklist')}>Full picklist</Button></>}
-              >
-                <BarList items={summaries.slice(0, 10).map((s) => ({ key: s.teamNumber, label: s.teamNumber, value: s.pickScore }))} onSelect={openInPicklist} max={100} />
-              </Card>
               <Card title="Latest scouting notes">
                 {info.notes.length === 0 ? (
                   <p className="muted">No notes recorded yet.</p>
@@ -188,7 +165,7 @@ export default function Home() {
             </div>
 
             <div className="col">
-              <Card title="Worth checking" subtitle="Gaps in your data">
+              <Card title="Scouting coverage" subtitle="Records that need attention">
                 {todos.map((t) => (
                   <div className="todo" key={t.label}>
                     <span className={`todo-count ${t.n ? t.tone : 'ok'}`}>{t.n}</span>
