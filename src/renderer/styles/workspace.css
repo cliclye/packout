@@ -87,9 +87,9 @@
 .main {flex:1}
 .titlebar {display:none}
 .topbar,.section-head {display:flex;align-items:center;gap:16px;flex:none;width:calc(100% - 2 * var(--gutter));max-width:1440px;margin:0 auto}
-.topbar {height:76px;justify-content:space-between}
-.brand {font-size:23px;letter-spacing:-1px;padding:0;gap:6px}
-html.mac .brand {padding-left:55px}
+.topbar {height:76px;display:grid;grid-template-columns:1fr auto 1fr}
+.topbar nav {grid-column:2}
+.topbar .utilities {justify-self:end}
 .topbar nav,.utilities,.section-head nav {display:flex;gap:5px;-webkit-app-region:no-drag}
 .topbar button,.section-head nav button,.leaders button {border:none;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer}
 .topbar button {height:42px;padding:0 clamp(12px,1.4vw,25px);font-size:14px;font-weight:500;background:var(--surface);border:1px solid var(--border);border-radius:30px;box-shadow:var(--shadow-sm)}
