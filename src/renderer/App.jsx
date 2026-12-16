@@ -177,7 +177,7 @@ function Navigation({ entry, onNew }) {
   }, []);
   return <>
     <header className="topbar drag">
-      <div className="brand"><Logo size={30} />Packout</div>
+      <div className="brand">Packout</div>
       <nav aria-label="Sections">
         {groups.filter(([name]) => name !== 'Workspace').map(([name, [[id,,icon]]]) =>
           <button key={name} aria-current={entry.group === name ? 'true' : undefined} onClick={() => store.go(lastPage.current[name] || id)}>
