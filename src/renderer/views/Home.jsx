@@ -113,7 +113,12 @@ export default function Home() {
           ) : (
             <Card className="next-card" title="Your next match" subtitle={next && !next.finished ? `${next.total - next.left + 1} of ${next.total} for team ${myTeam}` : undefined}>
               {!next || next.finished ? (
-                <p className="muted">{next && next.finished ? `Team ${myTeam} has played all ${next.total} scheduled matches.` : `Team ${myTeam} is not in the loaded schedule.`}</p>
+                <Empty
+                  icon={next && next.finished ? 'check' : 'info'}
+                  title={next && next.finished ? 'All matches played' : 'Not on the schedule'}
+                  body={next && next.finished ? `Team ${myTeam} has played all ${next.total} scheduled matches. Plan alliance selection next.` : `Team ${myTeam} is not in the loaded schedule.`}
+                  action={next && next.finished ? <Button variant="primary" icon="picklist" onClick={() => store.go('picklist')}>Open picklist</Button> : <Button icon="sync" onClick={() => store.go('sync')}>Load schedule</Button>}
+                />
               ) : (
                 <>
                   <div className="next-title"><strong>{next.name}</strong>{next.timeLabel && <span className="muted">{next.timeLabel}</span>}</div>
@@ -148,8 +153,8 @@ export default function Home() {
             />
           </Card>
         ) : (
-          <div className="grid-main">
-            <div className="col">
+          <>
+          <div className="home-bottom">
               <Card title="Latest scouting notes">
                 {info.notes.length === 0 ? (
                   <p className="muted">No notes recorded yet.</p>
@@ -162,9 +167,6 @@ export default function Home() {
                   ))
                 )}
               </Card>
-            </div>
-
-            <div className="col">
               <Card title="Scouting coverage" subtitle="Records that need attention">
                 {todos.map((t) => (
                   <div className="todo" key={t.label}>
@@ -174,23 +176,23 @@ export default function Home() {
                   </div>
                 ))}
               </Card>
-              <Card title="Matches still to scout" subtitle={comp.schedule.length ? `${info.unscouted.length} of ${comp.schedule.length} have no scouting yet` : undefined}>
+          </div>
+              <Card className="sched-card" title="Matches still to scout" subtitle={comp.schedule.length ? `${info.unscouted.length} of ${comp.schedule.length} have no scouting yet` : undefined}>
                 {comp.schedule.length === 0 ? (
                   <p className="muted">No schedule loaded. Fetch it from The Blue Alliance in <button type="button" className="link-btn" onClick={() => store.go('sync')}>Import & Sync</button>.</p>
                 ) : info.unscouted.length === 0 ? (
                   <p className="muted">Every scheduled match has scouting data.</p>
                 ) : (
-                  info.unscouted.slice(0, 6).map((m) => (
+                  <div className="sched-grid">{info.unscouted.slice(0, 10).map((m) => (
                     <div className="sched-item" key={m.matchNumber}>
                       <div className="sched-top"><span>{m.name}</span><span>{m.timeLabel}</span></div>
                       <div className="alliance red"><b>red</b>{m.redTeams.map((t) => <button key={t} type="button" className="team-chip" onClick={() => openInPicklist(t)}>{t}</button>)}</div>
                       <div className="alliance blue"><b>blue</b>{m.blueTeams.map((t) => <button key={t} type="button" className="team-chip" onClick={() => openInPicklist(t)}>{t}</button>)}</div>
                     </div>
-                  ))
+                  ))}</div>
                 )}
               </Card>
-            </div>
-          </div>
+          </>
         )}
       </div>
     </div>

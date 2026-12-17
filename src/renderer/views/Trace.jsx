@@ -91,7 +91,7 @@ function TbaVideoFinder({ defaultEvent, onPick }) {
   const teams = (m, c) => m.alliances[c].team_keys.map((k) => k.replace('frc', '')).join(', ');
 
   return (
-    <div className="stack" style={{ gap: 10, padding: 12, border: '1px solid var(--border, rgba(128,128,128,.3))', borderRadius: 8 }}>
+    <div className="stack tba-finder" style={{ gap: 10 }}>
       <strong>Find on The Blue Alliance</strong>
       <div className="row">
         <input className="input grow" value={eventKey} onChange={(e) => setEventKey(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && load()} placeholder="Event key, e.g. 2026pncmp" spellCheck={false} />
@@ -610,11 +610,29 @@ export default function Trace() {
     </Card>
   );
 
+  const envReady = Boolean(run && tools?.env?.ready && tools.roboflowKey && !setup.busy && (run.sourceType !== 'url' || tools.ytdlp));
+  const stage = (state) => ({ done: 'check', busy: null, todo: null, error: 'alert' }[state]);
+  const dlState = run && (dl.busy ? 'busy' : dl.error ? 'error' : run.videoExists ? 'done' : 'todo');
+  const detState = run && (det.busy ? 'busy' : det.error ? 'error' : run.hasDetections ? 'done' : 'todo');
+  const PipeStage = ({ state, n, title, subtitle, children }) => (
+    <div className={`pipe-stage ${state}`}>
+      <div className="pipe-marker">{state === 'busy' ? <Spinner size={18} /> : stage(state) ? <Icon name={stage(state)} size={15} /> : n}</div>
+      <div className="pipe-body">
+        <div className="pipe-title"><strong>{title}</strong>{subtitle && <small>{subtitle}</small>}</div>
+        {children}
+      </div>
+    </div>
+  );
+
   const processPanel = run && (
-    <div className="col">
-      {tools?.env.ready && tools.roboflowKey && !setup.busy && (run.sourceType !== 'url' || tools.ytdlp)
-        ? <div className="row muted"><Icon name="check" size={15}/> Detector ready <Button size="sm" variant="ghost" onClick={() => store.go('settings', 'trace')}>Detection settings</Button></div>
-        : <Card title="AI environment" subtitle="One-time setup for the Roboflow detector">
+    <div className="trace-process">
+      <div className="card pipeline">
+        <div className="card-head"><div><h3>Prepare the video</h3><p>Three steps, then you place the field and teams.</p></div></div>
+        <div className="card-body">
+          <PipeStage state={envReady ? 'done' : setup.busy ? 'busy' : setup.error ? 'error' : 'todo'} n={1} title="AI detector" subtitle={envReady ? 'Ready on this computer' : 'One-time setup for the Roboflow detector'}>
+            {envReady
+              ? <Button size="sm" variant="ghost" icon="sliders" onClick={() => store.go('settings', 'trace')}>Detection settings</Button>
+              : <div className="pipe-env"><>
         {tools && (!tools.python?.ok || !tools.env?.ready || (run.sourceType === 'url' && !tools.ytdlp)) && <div style={{ marginBottom: 10 }}><ToolInstaller missing onDone={refreshTools} label="Install everything needed" /></div>}
         <ToolRow ok={tools?.python?.ok} title="Python 3.9 – 3.12" detail={tools?.python?.ok ? `${tools.python.version} · ${tools.python.path}` : tools?.python?.message || 'Checking…'} />
         <ToolRow
@@ -633,54 +651,62 @@ export default function Trace() {
             {setup.busy && <Button size="sm" onClick={cancel}>Cancel</Button>}
           </div>
         )}
-      </Card>}
+      </></div>}
+          </PipeStage>
 
-      {run.sourceType === 'url' && (
-        <Card title="Download video" subtitle="720p match footage">
-          <div className="stack">
-            {run.videoExists ? (
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className="tool-state ok"><Icon name="check" size={15} /> Downloaded</span>
-                <Button size="sm" variant="ghost" loading={dl.busy} disabled={busy} onClick={doDownload}>Download again</Button>
+          {run.sourceType === 'url' && (
+            <PipeStage state={dlState} n={2} title="Download video" subtitle={run.videoExists ? '720p match footage saved' : '720p match footage'}>
+              {run.videoExists ? (
+                <div className="row"><Button size="sm" variant="ghost" icon="download" loading={dl.busy} disabled={busy} onClick={doDownload}>Download again</Button></div>
+              ) : (
+                <div className="stack">
+                  <code className="pipe-source">{run.source}</code>
+                  {dl.busy ? <Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /> : <div><Button variant="primary" icon="download" disabled={busy} onClick={doDownload}>Download video</Button></div>}
+                </div>
+              )}
+              {dl.busy && <div><Button size="sm" onClick={cancel}>Cancel</Button></div>}
+              {dl.error && <div className="notice error" style={{ whiteSpace: 'pre-wrap' }}>{dl.error}</div>}
+            </PipeStage>
+          )}
+
+          <PipeStage state={detState} n={run.sourceType === 'url' ? 3 : 2} title="Detect robots" subtitle={run.hasDetections && !det.busy ? `Robot positions and bumper numbers found · ${(run.detectionsBytes / 1048576).toFixed(1)} MB` : 'Find robot positions and read bumper numbers'}>
+            {run.hasDetections && !det.busy ? (
+              <div className="row">
+                {run.videoExists && <Button size="sm" variant="ghost" icon="sync" onClick={doDetect} disabled={busy || !tools?.env?.ready || !tools?.roboflowKey}>Run again</Button>}
+              </div>
+            ) : det.busy ? (
+              <div className="stack">
+                <Progress value={det.value} indeterminate={!det.value} label={det.detail.includes('bumper') ? 'Reading bumpers' : 'Detecting robots'} detail={det.detail} />
+                <div><Button size="sm" onClick={cancel}>Cancel</Button></div>
               </div>
             ) : (
-              <>
-                <code style={{ wordBreak: 'break-all' }}>{run.source}</code>
-                {dl.busy ? <Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /> : <div><Button variant="primary" icon="download" disabled={busy} onClick={doDownload}>Download video</Button></div>}
-              </>
-            )}
-            {dl.busy && <Button size="sm" onClick={cancel}>Cancel</Button>}
-            {dl.error && <div className="notice error" style={{ whiteSpace: 'pre-wrap' }}>{dl.error}</div>}
-          </div>
-        </Card>
-      )}
-
-      <Card title="Detect robots" subtitle="Find robot positions and read bumper numbers.">
-        <div className="stack">
-          {run.hasDetections && !det.busy ? (
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className="tool-state ok"><Icon name="check" size={15} /> Detections ready ({(run.detectionsBytes / 1048576).toFixed(1)} MB)</span>
               <div className="row">
-                {run.videoExists && <Button size="sm" variant="ghost" onClick={doDetect} disabled={busy || !tools?.env?.ready || !tools?.roboflowKey}>Re-run</Button>}
-                <Button size="sm" variant="primary" icon="arrowRight" onClick={() => setStep('track')}>Continue</Button>
+                <Button variant="primary" icon="cpu" onClick={doDetect} disabled={busy || !run.videoExists || !tools?.env?.ready || !tools?.roboflowKey}>Run detection</Button>
+                {!run.videoExists && <span className="muted">Download the video first.</span>}
+                {run.videoExists && needsEnv && <span className="muted">Install the detector packages first.</span>}
               </div>
-            </div>
-          ) : det.busy ? (
-            <>
-              <Progress value={det.value} indeterminate={!det.value} label={det.detail.includes('bumper') ? 'Reading bumpers' : 'Detecting robots'} detail={det.detail} />
-              <Button size="sm" onClick={cancel}>Cancel</Button>
-            </>
-          ) : (
-            <div>
-              <Button variant="primary" icon="cpu" onClick={doDetect} disabled={busy || !run.videoExists || !tools?.env?.ready || !tools?.roboflowKey}>Run detection</Button>
-              {!run.videoExists && <span className="muted" style={{ marginLeft: 12 }}>Download the video first.</span>}
-              {run.videoExists && needsEnv && <span className="muted" style={{ marginLeft: 12 }}>Install the detector packages above first.</span>}
-            </div>
-          )}
-          {(det.log.length > 0 || det.busy) && <details><summary>Processing log</summary><LogBox lines={det.log} height={120} /></details>}
-          {det.error && <div className="notice error" style={{ whiteSpace: 'pre-wrap' }}>{det.error}</div>}
+            )}
+            {(det.log.length > 0 || det.busy) && <details><summary>Processing log</summary><LogBox lines={det.log} height={120} /></details>}
+            {det.error && <div className="notice error" style={{ whiteSpace: 'pre-wrap' }}>{det.error}</div>}
+          </PipeStage>
         </div>
-      </Card>
+      </div>
+
+      <div className="card trace-preview">
+        <div className={`preview-frame ${coverSrc ? '' : 'empty'}`}>
+          {coverSrc ? <img src={coverSrc} alt="Frame from the match video" /> : <span><Icon name="film" size={26} /><small>{run.videoExists ? 'Preview appears after detection' : 'No video yet'}</small></span>}
+          {det.busy && <div className="scanline" />}
+        </div>
+        <div className="card-body">
+          <h3 className="preview-title">{run.label || 'Match video'}</h3>
+          <dl className="preview-meta">
+            <div><dt>Source</dt><dd>{run.sourceType === 'url' ? 'Video link' : run.sourceType === 'file' ? 'Video file' : 'Detections file'}</dd></div>
+            <div><dt>Created</dt><dd>{when(run.createdAt)}</dd></div>
+            <div><dt>Status</dt><dd>{result ? 'Tracked' : run.hasDetections ? 'Detected' : run.videoExists ? 'Downloaded' : 'Waiting'}</dd></div>
+          </dl>
+          <Button variant="primary" icon="arrowRight" disabled={!run.hasDetections || det.busy} onClick={() => setStep('track')} className="preview-next">Continue to field & teams</Button>
+        </div>
+      </div>
     </div>
   );
 
@@ -753,27 +779,29 @@ export default function Trace() {
   const trackPanel = run && (
     <div className="grid-main">
       <div className="col">
-      <Card title="Field calibration" subtitle="Drag the yellow dots onto the four corners of the field" actions={<div className="row"><Button size="sm" variant="ghost" onClick={() => { setCorners(DEFAULT_CAL); setCalibTouched(false); }}>Reset</Button>{!run.coverPath && run.videoExists && <Button size="sm" icon="camera" onClick={() => captureFrame().catch((e) => setTrackError(e.message))}>Grab frame</Button>}</div>}>
+      <Card className="calib-card" title="Field calibration" subtitle="Drag the yellow dots onto the four corners of the field" actions={<div className="row"><Button size="sm" variant="ghost" onClick={() => { setCorners(DEFAULT_CAL); setCalibTouched(false); }}>Reset</Button>{!run.coverPath && run.videoExists && <Button size="sm" icon="camera" onClick={() => captureFrame().catch((e) => setTrackError(e.message))}>Grab frame</Button>}</div>}>
         <Calibration imageSrc={coverSrc} corners={corners} onChange={(c) => { setCorners(c); setCalibTouched(true); }} redOnLeft={redOnLeft} />
         {!coverSrc && <div className="notice warn" style={{ marginTop: 10 }}>No preview frame is available for this analysis. Attach a video (or re-run detection) to calibrate visually — the saved calibration is used meanwhile.</div>}
-        <p className="muted" style={{ marginTop: 10 }}>Corners are the field’s far-left, near-left, far-right and near-right corners as they appear in the video. The green outline should hug the carpet area, and the alliance labels should match the sides in the video.</p>
-      </Card>
-        <Card title="Match timing">
+        <div className="calib-foot">
+          <p className="muted">Corners are the field’s far-left, near-left, far-right and near-right corners in the video. The green outline should hug the carpet, and the alliance labels should match the video.</p>
+          <div className="timing">
           <Field
-            label="Match starts at (video seconds)"
-            hint={detectingStart
-              ? 'Finding the start…'
-              : startInfo
-                ? `Found automatically ${({ motion: 'from when the robots start moving', clock: 'from the clock on the score overlay', 'first-frame': 'from the first frame showing every robot' })[startInfo.source] || ''}. Type a different time to override it.`
-                : 'Found automatically when left blank: when the robots start moving, or from the score overlay clock.'}
-          >
-            <div className="row">
-              <input className="input" type="number" min="0" step="0.1" value={matchStart} onChange={(e) => { setMatchStart(e.target.value); setStartInfo(null); }} placeholder="auto" style={{ maxWidth: 160 }} />
-              {detectingStart && <Spinner />}
-              {!detectingStart && run.hasDetections && <Button size="sm" variant="ghost" icon="rotate" onClick={() => { setMatchStart(''); setStartInfo(null); ensureStart(true); }}>Detect again</Button>}
-            </div>
-          </Field>
-        </Card>
+              label="Match starts at (video seconds)"
+              hint={detectingStart
+                ? 'Finding the start…'
+                : startInfo
+                  ? `Found automatically ${({ motion: 'from when the robots start moving', clock: 'from the clock on the score overlay', 'first-frame': 'from the first frame showing every robot' })[startInfo.source] || ''}. Type a different time to override it.`
+                  : 'Found automatically when left blank: when the robots start moving, or from the score overlay clock.'}
+            >
+              <div className="row">
+                <input className="input" type="number" min="0" step="0.1" value={matchStart} onChange={(e) => { setMatchStart(e.target.value); setStartInfo(null); }} placeholder="auto" style={{ maxWidth: 160 }} />
+                {detectingStart && <Spinner />}
+                {!detectingStart && run.hasDetections && <Button size="sm" variant="ghost" icon="rotate" onClick={() => { setMatchStart(''); setStartInfo(null); ensureStart(true); }}>Detect again</Button>}
+              </div>
+            </Field>
+          </div>
+        </div>
+      </Card>
       </div>
       <div className="col">
         <Card

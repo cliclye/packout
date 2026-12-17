@@ -80,10 +80,22 @@ export function Logo({ size = 28 }) {
 // ---------------------------------------------------------------- buttons ---
 
 export function Button({ variant = 'secondary', size, icon, loading, children, className = '', ...rest }) {
+  // A light sweeps across a working button; when it finishes, its icon pops back in.
+  const [done, setDone] = useState(false);
+  const was = useRef(loading);
+  useEffect(() => {
+    if (was.current && !loading) {
+      setDone(true);
+      const t = setTimeout(() => setDone(false), 700);
+      was.current = loading;
+      return () => clearTimeout(t);
+    }
+    was.current = loading;
+  }, [loading]);
   return (
     <button
       type="button"
-      className={`btn btn-${variant} ${size === 'sm' ? 'btn-sm' : ''} ${className}`}
+      className={`btn btn-${variant} ${size === 'sm' ? 'btn-sm' : ''} ${loading ? 'is-busy' : ''} ${done ? 'just-done' : ''} ${className}`}
       disabled={rest.disabled || loading}
       {...rest}
     >

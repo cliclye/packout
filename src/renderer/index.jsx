@@ -4,6 +4,7 @@ import './styles/theme.css';
 import './styles/base.css';
 import './styles/pages.css';
 import './styles/workspace.css';
+import './styles/refresh.css';
 import './motion';
 import App from './App.jsx';
 

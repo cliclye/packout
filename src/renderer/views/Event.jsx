@@ -91,6 +91,7 @@ function MatchRow({ m, info, now, myTeam, scoutedBy, onTeam, onVideo, onTrace, d
           <span className="mscore">{done ? al.score : '–'}{winner === color && <Icon name="check" size={14} />}</span>
         </div>
       ))}
+      <div className="mrow-side">
       {(pred || hit) && (
         <div className="mpred">
           {pred && <WinBar pred={pred} />}
@@ -107,6 +108,7 @@ function MatchRow({ m, info, now, myTeam, scoutedBy, onTeam, onVideo, onTrace, d
         {yt && m.comp_level === 'qm' && <Button size="sm" variant="ghost" icon={downloading === m.key ? undefined : 'film'} loading={downloading === m.key} onClick={() => onVideo(m, yt)} title="Download into Film Review for this match">Film Review</Button>}
         {yt && <Button size="sm" variant="ghost" icon="route" onClick={() => onTrace(m, yt)} title="Start an AI trace from this video">Trace</Button>}
         <Button size="sm" variant="ghost" icon="external" onClick={() => api.shell.openExternal(tbaMatchUrl(m))} aria-label="Open on TBA" />
+      </div>
       </div>
     </div>
   );

@@ -81,7 +81,7 @@ export default function Settings() {
 
   return (
     <div className="page">
-      <div className="page-inner" style={{ maxWidth: 1160 }}>
+      <div className="page-inner">
         <div className="settings-layout">
           <nav className="settings-nav" aria-label="Settings categories">
             {[
@@ -93,7 +93,7 @@ export default function Settings() {
             ].map(([key, label, icon]) => <button key={key} aria-current={settingsTab === key ? 'page' : undefined}
               onClick={() => store.go('settings', key)}><Icon name={icon} size={17}/>{label}</button>)}
           </nav>
-          <div key={settingsTab} className="col tab-body">
+          <div key={settingsTab} className="settings-main tab-body">
             {settingsTab === 'general' && <>
           <Card title="Appearance">
             <Segmented value={settings.theme || 'system'} onChange={(theme) => store.updateSettings({ theme })} options={[{ value: 'system', label: 'Match system' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />

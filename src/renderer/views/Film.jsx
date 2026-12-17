@@ -169,26 +169,6 @@ export default function Film() {
               {error && <div className="notice error" style={{ marginTop: 10, whiteSpace: 'pre-wrap' }}>{error}</div>}
             </Card>
 
-            <Card title="Robot paths" subtitle={runs.length ? 'Drawn up to the current video time' : undefined}
-              actions={runs.length > 0 && <Segmented size="sm" value={sync ? 'sync' : 'all'} onChange={(v) => setSync(v === 'sync')} options={[{ value: 'sync', label: 'Follow video' }, { value: 'all', label: 'Full paths' }]} />}>
-              {runs.length === 0 ? (
-                <Empty icon="route" title="No paths for this match" body="Track this match's video in AI Trace, or import path CSVs from Sync." action={<Button onClick={() => store.go('trace')}>Open AI Trace</Button>} />
-              ) : (
-                <>
-                  <FieldView runs={shownRuns} colors={colors} labels={labels} time={sync ? time + Number(offset || 0) : null} />
-                  <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-                    <div className="pill-row grow">
-                      {runs.map((r) => (
-                        <button key={r.id} type="button" className={`chip ${hidden.has(r.id) ? '' : 'on'}`} onClick={() => setHidden((h) => { const n = new Set(h); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}>
-                          <i className="swatch" style={{ background: colors[r.id] }} /> {r.teamNumber}
-                        </button>
-                      ))}
-                    </div>
-                    {sync && <label className="row muted" style={{ gap: 6 }}>Time offset <input className="input" style={{ width: 70 }} type="number" step="0.5" value={offset} onChange={(e) => setOffset(e.target.value)} />s</label>}
-                  </div>
-                </>
-              )}
-            </Card>
           </div>
 
           <div className="col">
@@ -218,6 +198,26 @@ export default function Film() {
                     ))}
                   </tbody>
                 </table>
+              )}
+            </Card>
+            <Card className="film-paths" title="Robot paths" subtitle={runs.length ? 'Drawn up to the current video time' : undefined}
+              actions={runs.length > 0 && <Segmented size="sm" value={sync ? 'sync' : 'all'} onChange={(v) => setSync(v === 'sync')} options={[{ value: 'sync', label: 'Follow video' }, { value: 'all', label: 'Full paths' }]} />}>
+              {runs.length === 0 ? (
+                <Empty icon="route" title="No paths for this match" body="Track this match's video in AI Trace, or import path CSVs from Sync." action={<Button onClick={() => store.go('trace')}>Open AI Trace</Button>} />
+              ) : (
+                <>
+                  <FieldView runs={shownRuns} colors={colors} labels={labels} time={sync ? time + Number(offset || 0) : null} />
+                  <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+                    <div className="pill-row grow">
+                      {runs.map((r) => (
+                        <button key={r.id} type="button" className={`chip ${hidden.has(r.id) ? '' : 'on'}`} onClick={() => setHidden((h) => { const n = new Set(h); n.has(r.id) ? n.delete(r.id) : n.add(r.id); return n; })}>
+                          <i className="swatch" style={{ background: colors[r.id] }} /> {r.teamNumber}
+                        </button>
+                      ))}
+                    </div>
+                    {sync && <label className="row muted" style={{ gap: 6 }}>Time offset <input className="input" style={{ width: 70 }} type="number" step="0.5" value={offset} onChange={(e) => setOffset(e.target.value)} />s</label>}
+                  </div>
+                </>
               )}
             </Card>
           </div>
