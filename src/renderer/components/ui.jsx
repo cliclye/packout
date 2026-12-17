@@ -47,6 +47,7 @@ const I = {
   pin: <path d="M12 17v5M9 3h6l-1 7 3 3v2H7v-2l3-3z" />,
   pulse: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   rotate: <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
 };
 
 export function Icon({ name, size = 18, className = '', style }) {
@@ -433,4 +434,55 @@ export function useAsync() {
     }
   };
   return [state, run];
+}
+
+const clockText = (s) => {
+  s = Math.max(0, Math.round(s));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+};
+const roughText = (s) => (s < 50 ? 'under a minute' : s < 90 ? 'about 1 min' : s < 3600 ? `about ${Math.round(s / 60)} min` : `about ${(s / 3600).toFixed(1)} h`);
+
+/**
+ * Elapsed time for a running job, plus an estimate of what's left in the current phase.
+ * The estimate comes from the progress rate since the phase began, smoothed so it doesn't jump.
+ * A new `phase` (or progress going backwards) starts a fresh estimate; elapsed keeps counting.
+ */
+export function JobTimer({ busy, value, phase = '' }) {
+  const [now, setNow] = useState(() => Date.now());
+  const job = useRef(null);
+  const ph = useRef(null);
+  const eta = useRef(null);
+  if (busy && !job.current) job.current = Date.now();
+  if (!busy) { job.current = null; ph.current = null; eta.current = null; }
+  const v = Math.max(0, Math.min(1, value || 0));
+  if (busy && (!ph.current || ph.current.phase !== phase || v + 0.02 < ph.current.last)) {
+    ph.current = { phase, t0: Date.now(), v0: v, last: v };
+    eta.current = null;
+  }
+  // measure the rate from the first real progress, so model start-up doesn't inflate the estimate
+  if (ph.current && ph.current.v0 === 0 && v > 0) { ph.current.t0 = Date.now(); ph.current.v0 = v; }
+  if (ph.current) ph.current.last = v;
+  useEffect(() => {
+    if (!busy) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [busy]);
+  if (!busy || !job.current) return null;
+  const elapsed = (now - job.current) / 1000;
+  let left = null;
+  const p = ph.current;
+  const dt = (now - p.t0) / 1000;
+  const dv = v - p.v0;
+  if (dt >= 4 && dv >= 0.02 && v < 0.999) {
+    const raw = (dt / dv) * (1 - v);
+    eta.current = eta.current == null ? raw : eta.current * 0.8 + raw * 0.2;
+    left = eta.current;
+  }
+  return (
+    <div className="job-timer">
+      <span><Icon name="clock" size={13} />{clockText(elapsed)} elapsed</span>
+      <span>{left == null ? 'Estimating time left…' : `${roughText(left)} left${phase ? ` for ${phase.toLowerCase()}` : ''}`}</span>
+    </div>
+  );
 }

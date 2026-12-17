@@ -461,7 +461,10 @@ async function detect(id) {
 
   const dir = runDir(id);
   const output = path.join(dir, 'output.json');
-  fs.rmSync(output, { force: true });
+  // The detector writes output.json.tmp and swaps it in at the end, so the previous detections
+  // stay usable if this run is cancelled or fails.
+  const startedAt = Date.now();
+  const fresh = () => fs.existsSync(output) && fs.statSync(output).mtimeMs >= startedAt - 1000;
   const speed = DETECT_SPEEDS[settings.detectSpeed] || DETECT_SPEEDS.auto;
   const args = [
     resourcePath('ai', 'detector.py'),
@@ -483,8 +486,9 @@ async function detect(id) {
       else if (!/^(DONE|WARNING|INFO)/.test(line) || /^DONE/.test(line)) emit({ runId: id, job: 'detect', type: 'log', message: line });
     },
   });
+  if (wasCancelled() || res.code !== 0 || !fresh()) fs.rmSync(output + '.tmp', { force: true });
   if (wasCancelled()) throw new Error('Cancelled');
-  if (res.code !== 0 || !fs.existsSync(output)) {
+  if (res.code !== 0 || !fresh()) {
     const msg = res.tail.split('\n').filter((l) => /ERROR|Error|error/.test(l)).pop() || res.tail.split('\n').slice(-4).join('\n');
     throw new Error('Detection failed.\n' + msg);
   }
@@ -612,6 +616,17 @@ async function detectStart(id, { calibration } = {}) {
  * @param params { calibration, redOnLeft, matchStart, schedule: [{matchNumber, redTeams, blueTeams}], slots }
  * @returns { ok, slots, redOnLeft, sure: bool[6], match, source, reads } or { ok:false, message }
  */
+/**
+ * Video time the tracker should start from (and trace paths back to): a second before the match
+ * start, never below 0. A match starting in the first second gives 0, which is a real start —
+ * it used to be read as "no start" and paths then began wherever the tracker first locked on.
+ */
+function trackFrom(matchStart) {
+  if (matchStart === '' || matchStart == null) return null;
+  const t = Number(matchStart);
+  return Number.isFinite(t) && t >= 0 ? Math.max(0, t - 1) : null;
+}
+
 async function identifyTeams(id, params) {
   const run = getRun(id);
   if (!run.videoExists) throw new Error('Identifying teams needs the match video.');
@@ -634,9 +649,16 @@ async function identifyTeams(id, params) {
   const detections = loadDetections(id);
   const { frames, autoFrames, frameTimes } = scout.extractFrames(detections, calibration || scout.DEFAULT_CALIBRATION, 0);
   const trackedRedOnLeft = redOnLeft;
+  // No-shows: when the video never shows six robots on the field together, only that many are
+  // tracked, and the teams left over after matching bumpers to robots did not play.
+  const field = scout.robotsOnField(frames, frameTimes, Number(matchStart) || 0, (Number(matchStart) || 0) + 165);
+  const slotTeams = field.count > 0 && field.count < 6
+    ? scout.noShowSlots(frames, frameTimes, field.count, trackFrom(matchStart), placeholders)
+    : placeholders;
+  const tracked = placeholders.filter((p, i) => slotTeams[i] !== scout.NO_SHOW);
   let result;
   try {
-    result = scout.trackRobots(frames, autoFrames, placeholders, { redOnLeft, frameTimes, startTime: Number(matchStart) > 0 ? Math.max(0, Number(matchStart) - 1) : 0 });
+    result = scout.trackRobots(frames, autoFrames, slotTeams, { redOnLeft, frameTimes, startTime: trackFrom(matchStart) });
   } catch (e) {
     if (e.code === 'NO_START_FRAME') return { ok: false, message: 'Could not find all six robots at the start of the match. Check the field calibration, or enter the teams by hand.' };
     throw e;
@@ -770,12 +792,39 @@ async function identifyTeams(id, params) {
   const t0 = result.startTime || 0;
   const met = teamid.firstEncounters(result.robots, { from: t0 + 0.3, to: t0 + 12 });
   const trustUntil = Object.fromEntries(placeholders.map((p) => [p, met[p] == null ? null : Math.round(met[p] * fps) + 1]));
-  const assigned = teamid.assignAll(placeholders, alliances, reads, colours, { fps, startFid, scores, candidates: read.candidates || [], trustUntil });
+  // No-shows: fewer robots than teams on the field all match long. The teams whose number is
+  // never read on any bumper through the whole match are the ones that did not play.
+  const allTeams = [...alliances.red, ...alliances.blue].map(String);
+  let noShows = [];
+  if (tracked.length < 6) {
+    try {
+      const meta = await ensureBumperText(id, (v) => progress(v, 'Finding bumper numbers in the video (once per video)'));
+      progress(1, 'Checking which teams played');
+      const sc = await scoreBumperText(id, allTeams);
+      const from = Number(matchStart) || 0;
+      noShows = teamid.findNoShows(tracked.length, teamid.bumperSeconds(sc, meta.boxes, { fps, from, to: from + 165 }));
+    } catch (e) {
+      if (/Cancelled/.test(e.message)) throw e;
+    }
+  }
+  const playing = { red: alliances.red.filter((t) => !noShows.includes(String(t))), blue: alliances.blue.filter((t) => !noShows.includes(String(t))) };
+  const assigned = teamid.assignAll(tracked, playing, reads, colours, { fps, startFid, scores, candidates: read.candidates || [], trustUntil });
+  // Teams still without a robot (their numbers were read now and then) did not play either, but
+  // that is a guess: sure only when every no-show was never read and the video clearly never has
+  // one robot more on the field (a robot hidden most of the match could be missing from the count).
+  const placed = new Set(tracked.map((p) => assigned[p] && assigned[p].team));
+  const leftovers = tracked.length < 6 ? allTeams.filter((t) => !placed.has(t) && !noShows.includes(t)) : [];
+  const noShowSure = noShows.length > 0 && !leftovers.length && !(field.longest[field.count] > 0);
+  noShows = [...noShows, ...leftovers];
+  for (const [i, p] of placeholders.entries()) {
+    if (slotTeams[i] === scout.NO_SHOW) assigned[p] = { team: 'no_show', alliance: null, bumper: null, score: 0, sure: noShowSure, noShow: true };
+  }
   // Two tracks on one robot: neither slot can be trusted until the user checks the photos.
   const duplicates = teamid.duplicateStarts(early);
   for (const pair of duplicates) for (const p of pair) if (assigned[p]) assigned[p].sure = false;
   const leftRed = ['P0', 'P1', 'P2'].filter((p) => (assigned[p].bumper || assigned[p].alliance) === 'red').length;
-  const sideFromColour = Object.keys(colours).length >= 4;
+  const leftTracked = ['P0', 'P1', 'P2'].filter((p) => !assigned[p].noShow).length;
+  const sideFromColour = Object.keys(colours).length >= 4 && leftTracked >= 2;
   if (sideFromColour) redOnLeft = leftRed >= 2;
 
   const all = assigned;
@@ -784,6 +833,9 @@ async function identifyTeams(id, params) {
     slots: placeholders.map((p) => all[p].team),
     missingSlot: result.missingSlot,
     sure: placeholders.map((p, i) => i !== result.missingSlot && all[p].sure),
+    noShows, // team numbers that did not play (their slots are 'no_show')
+    noShowSure,
+    robotsOnField: field.count,
     // per slot: the alliance of the team placed there, and the bumper colour seen at the start
     alliances: placeholders.map((p) => all[p].alliance || null),
     teamAlliances: { red: alliances.red.map(String), blue: alliances.blue.map(String) },
@@ -946,7 +998,7 @@ async function trackRun(id, params) {
       matchStart: Number(matchStart) || 0,
       teleopStart: Number(teleopStart) || 0,
       // start a moment before the buzzer so the robots are seen on their starting spots
-      startTime: Number(matchStart) > 0 ? Math.max(0, Number(matchStart) - 1) : 0,
+      startTime: trackFrom(matchStart),
     });
     const autoFrameCount = autoFrames.size;
     // Bumper numbers through the whole match keep each label on its own robot, also

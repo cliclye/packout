@@ -206,3 +206,36 @@ assert.strictEqual(M.fromClock([{ time: 10, tokens: ['0:16', '0:16'] }]), null);
   assert(resamplePath(kept).every((s) => s.time <= 1 || s.time >= 4));
 }
 console.log('ok - team identification and match start');
+
+// No-shows: four robots drive the whole match, so only four are counted, two slots become
+// no-show (by side at the start), and the two teams no robot matches are the ones that did not play.
+{
+  const scout = require('../src/main/scout');
+  const spots = [[0.2, 0.8], [0.25, 0.3], [0.8, 0.7], [0.75, 0.25]]; // 2 left, 2 right
+  const frameTimes = [];
+  const frames = [];
+  for (let i = 0; i < 300; i++) {
+    const t = i / 10;
+    frameTimes.push(t);
+    frames.push(spots.map(([x, y], k) => ({ x: x + 0.002 * Math.sin(t + k), y, time: t, conf: 0.9 })));
+  }
+  const field = scout.robotsOnField(frames, frameTimes, 0, 30);
+  assert.strictEqual(field.count, 4);
+  assert.strictEqual(field.longest[4], 0, 'never five robots at once');
+  const labels = ['P0', 'P1', 'P2', 'P3', 'P4', 'P5'];
+  assert.deepStrictEqual(scout.noShowSlots(frames, frameTimes, 4, 0, labels), ['P0', 'P1', scout.NO_SHOW, 'P3', 'P4', scout.NO_SHOW]);
+
+  // a hidden sixth robot that shows up with the others for a while still counts
+  const six = frames.map((f, i) => (i > 100 && i < 140 ? [...f, { x: 0.5, y: 0.5, time: f[0].time, conf: 0.9 }, { x: 0.6, y: 0.9, time: f[0].time, conf: 0.9 }] : f));
+  assert.strictEqual(scout.robotsOnField(six, frameTimes, 0, 30).count, 6);
+
+  // 4 tracks, 6 teams: bumper reads place 3219/3826 (red) and 9317/488 (blue); 4131 and 1294 are left over
+  const alliances = { red: ['3219', '4131', '3826'], blue: ['9317', '1294', '488'] };
+  const reads = { P0: [['3219', 0.9, 30]], P1: [['3826', 0.9, 30]], P3: [['9317', 0.9, 30]], P4: [['488', 0.9, 30]] };
+  const colours = { P0: { colour: 'red', conf: 0.9 }, P1: { colour: 'red', conf: 0.9 }, P3: { colour: 'blue', conf: 0.9 }, P4: { colour: 'blue', conf: 0.9 } };
+  const out = T.assignAll(['P0', 'P1', 'P3', 'P4'], alliances, reads, colours, { fps: 30 });
+  assert.deepStrictEqual(['P0', 'P1', 'P3', 'P4'].map((p) => out[p].team), ['3219', '3826', '9317', '488']);
+  const placed = new Set(Object.values(out).map((o) => o.team));
+  assert.deepStrictEqual([...alliances.red, ...alliances.blue].filter((t) => !placed.has(t)), ['4131', '1294']);
+}
+console.log('no-show checks passed');

@@ -23,7 +23,7 @@ try {
 // Local files (match videos, pit photos, calibration frames) are served through a
 // custom scheme so the renderer never needs file:// access.
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'packout-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, bypassCSP: false } },
+  { scheme: 'packout-media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: false } },
 ]);
 
 const MEDIA_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi', '.png', '.jpg', '.jpeg']);
@@ -86,6 +86,8 @@ const MEDIA_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/q
  * <video> only lets you seek when the server honours ranges; net.fetch on a
  * file:// URL ignores them, which made the replay video impossible to scrub.
  */
+// Lets the app's own pages read pixels from local frames/videos (e.g. grabbing a preview frame onto a canvas).
+const CORS = { 'Access-Control-Allow-Origin': '*' };
 function serveFile(file, range) {
   const size = fs.statSync(file).size;
   const type = MEDIA_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
@@ -93,7 +95,7 @@ function serveFile(file, range) {
   if (!m || (m[1] === '' && m[2] === '')) {
     return new Response(Readable.toWeb(fs.createReadStream(file)), {
       status: 200,
-      headers: { 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes' },
+      headers: { 'Content-Type': type, 'Content-Length': String(size), 'Accept-Ranges': 'bytes', ...CORS },
     });
   }
   let start;
@@ -110,6 +112,7 @@ function serveFile(file, range) {
       'Content-Length': String(end - start + 1),
       'Content-Range': `bytes ${start}-${end}/${size}`,
       'Accept-Ranges': 'bytes',
+      ...CORS,
     },
   });
 }

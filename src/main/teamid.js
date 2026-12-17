@@ -602,7 +602,9 @@ function trackColour(series, { fps = 30, startSec = 0.3, flipRun = 6 } = {}) {
   const xs = (series || []).filter((s) => Array.isArray(s) && s.length >= 3).slice().sort((a, b) => a[0] - b[0]);
   if (!xs.length) return { colour: null, conf: 0, cut: null };
   const f0 = xs[0][0];
-  const tagged = xs.map(([fid, r, b]) => ({ fid, c: frameColour(r, b) }));
+  // A real bumper is one clean colour (the other is ~0); a mix of both is carpet, field
+  // or lights around a robot whose bumpers are hidden, and says nothing.
+  const tagged = xs.map(([fid, r, b]) => ({ fid, c: frameColour(r, b, { ratio: 4 }) }));
   // the first moments (tracks can jump to another robot within half a second),
   // or the first 5 frames with a clear colour if the start is murky
   let win = tagged.filter((t) => t.fid - f0 <= startSec * fps && t.c);
@@ -710,6 +712,44 @@ function assignAll(robots, alliances, reads, colours, opts = {}) {
  * twice with fair confidence, by any robot). Used to check that a schedule
  * entry belongs to the match in the video before trusting it.
  */
+/**
+ * Seconds of video in which each team's number was confidently read on some bumper, over the whole
+ * match. `scores` rows are [box, logLik per candidate, free-read logLik]; boxes[box][0] is the frame.
+ * A team that played is read at least now and then; a no-show is never read.
+ */
+function bumperSeconds(sc, boxes, { fps = 30, from = 0, to = Infinity, floor = -10, slack = 3, minW = 0.5 } = {}) {
+  const C = sc.candidates.map(String);
+  const secs = Object.fromEntries(C.map((c) => [c, new Set()]));
+  for (const [k, lls, free] of sc.scores || []) {
+    const fid = boxes[k] && boxes[k][0];
+    if (fid == null) continue;
+    const t = (fid - 1) / fps;
+    if (t < from || t > to) continue;
+    const top = Math.max(...lls);
+    if (!(top > floor)) continue;
+    const z = lls.reduce((a, v) => a + Math.exp(v - top), 0);
+    const w = (1 / z) / (1 + Math.exp(-(top - free + slack)));
+    if (w >= minW) secs[C[lls.indexOf(top)]].add(Math.floor(t));
+  }
+  return Object.fromEntries(C.map((c) => [c, secs[c].size]));
+}
+
+/**
+ * Teams that did not play. Only when the video never shows all six robots together (`onField` < 6),
+ * the teams never read on a bumper (at most `maxSeconds`) are no-shows, quietest first and at most
+ * 6 - onField of them. Teams that might have played are never guessed away: if the video is short of
+ * robots but every team was read, nobody is marked.
+ */
+function findNoShows(onField, seconds, { maxSeconds = 1 } = {}) {
+  const missing = 6 - onField;
+  if (!(missing > 0)) return [];
+  return Object.entries(seconds)
+    .filter(([, n]) => n <= maxSeconds)
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, missing)
+    .map(([t]) => t);
+}
+
 function teamsSeenOnBumpers(reads, teams, { minConf = 0.5, minReads = 2 } = {}) {
   const count = new Map();
   for (const rs of Object.values(reads || {})) {
@@ -727,4 +767,4 @@ function assignSide(robots, teams, reads, opts = {}) {
   return res;
 }
 
-module.exports = { verifyIdentities, resolveLabels, reentries, sightings, closePasses, firstEncounters, scoreEvidence, teamsSeenOnBumpers, frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };
+module.exports = { bumperSeconds, findNoShows, verifyIdentities, resolveLabels, reentries, sightings, closePasses, firstEncounters, scoreEvidence, teamsSeenOnBumpers, frameColour, trackColour, duplicateStarts, collectTrackBoxes, parseMatchName, parseOverlayTeams, redStartsLeft, redStartsLeftFromCrops, readSupports, matchRead, evidence, assignAll, assignSide };

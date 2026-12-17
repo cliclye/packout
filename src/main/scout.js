@@ -160,6 +160,8 @@ const MOVE_DIST = 0.03;
 const MOVE_LAG = 0.5;
 // Fill paths backwards when lock-on comes this many seconds after the requested start.
 const BACKFILL_MIN_GAP = 0.5;
+// Longest the tracker waits past the first all-robots frame for one where every robot is steady.
+const START_SEARCH_SEC = 12;
 // Seconds of motion extrapolated when matching a robot to a detection.
 const MAX_PREDICT_SEC = 0.4;
 
@@ -293,13 +295,14 @@ const NO_SHOW = 'no_show';
  *   onProgress      (fraction) => void
  *   legacy          bool: exact scouting-ai behaviour (first frame with exactly N boxes, nearest-last-position matching)
  *   frameTimes      seconds per frame (from extractFrames); needed for startTime
- *   startTime       seconds: don't begin tracking before this video time
+ *   startTime       seconds: don't begin tracking before this video time; also where paths are
+ *                   traced back to. null (default) = unknown. 0 is a real start: the very first frame.
  *   matchStart      seconds: when the match (auto) starts; detected from motion when absent
  *   teleopStart     seconds: when teleop starts; overrides matchStart + autoSeconds
  *   autoSeconds     length of the autonomous period (default AUTO_SECONDS)
  */
 function trackRobots(frames, autoFrames, teams, opts = {}) {
-  const { redOnLeft = true, manualStarts = null, onProgress = null, legacy = false, frameTimes = null, startTime = 0, autoSeconds = AUTO_SECONDS } = opts;
+  const { redOnLeft = true, manualStarts = null, onProgress = null, legacy = false, frameTimes = null, startTime = null, autoSeconds = AUTO_SECONDS } = opts;
   if (!Array.isArray(teams) || teams.length !== 6) {
     throw new Error(`Exactly 6 team slots are required (3 left, 3 right); got ${teams ? teams.length : 0}.`);
   }
@@ -336,7 +339,7 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
     const bad = [...left, ...right].find((y) => !Number.isFinite(y) || y < 0 || y > 1);
     if (bad !== undefined) throw new Error(`Invalid starting coordinate "${bad}": use values from 0.0 to 1.0.`);
     // Manual coordinates describe the match start, even with pre-match footage.
-    firstFrameIndex = !legacy && frameTimes && startTime > 0
+    firstFrameIndex = !legacy && frameTimes && startTime != null
       ? frameTimes.findIndex(t => t >= startTime) : 0;
     if (firstFrameIndex < 0) throw new Error('The selected start is past the end of the video.');
     const time = legacy ? 0 : frameTimes?.[firstFrameIndex] ?? 0;
@@ -436,11 +439,16 @@ function supported(frames, i, p) {
   return hits >= 2 && confidence / (hits + 1) >= 0.52;
 }
 
-function chooseStart(frames, frameTimes, count, startTime = 0) {
+function chooseStart(frames, frameTimes, count, startTime = null) {
   let fallback;
   let partial;
+  // Waiting for a frame where every robot is steadily detected can push the lock-on far past the
+  // match start (one flickering box at 34 s sent a match to 183 s). Search at most START_SEARCH_SEC
+  // past the first frame showing every robot, then settle for the best-supported frame seen.
+  let best;
   for (let i = 0; i < frames.length; i++) {
-    if (frameTimes && frameTimes[i] < startTime) continue;
+    if (frameTimes && startTime != null && frameTimes[i] < startTime) continue;
+    if (fallback && frameTimes && frameTimes[i] - frameTimes[fallback.index] > START_SEARCH_SEC) return best || fallback;
     if (frames[i].length < count && (partial || count !== 6 || frames[i].length < 5)) continue;
     const points = [];
     for (const p of frames[i]) {
@@ -449,7 +457,9 @@ function chooseStart(frames, frameTimes, count, startTime = 0) {
     }
     if (points.length === count) {
       fallback ??= { index: i, points };
-      if (points.every(p => supported(frames, i, p))) return { index: i, points };
+      const steady = points.filter(p => supported(frames, i, p)).length;
+      if (steady === count) return { index: i, points };
+      if (steady >= count - 1 && (!best || steady > best.steady)) best = { index: i, points, steady };
     } else if (!partial && count === 6 && points.length === 5 && points.every(p => p.box && p.f && supported(frames, i, p))) {
       const red = points.filter(p => p.f[0] - p.f[1] > 0.04);
       const blue = points.filter(p => p.f[1] - p.f[0] > 0.04);
@@ -462,7 +472,43 @@ function chooseStart(frames, frameTimes, count, startTime = 0) {
       }
     }
   }
-  return fallback || partial || { index: frames.length };
+  return best || fallback || partial || { index: frames.length };
+}
+
+/**
+ * How many robots really played: the largest k for which k steadily detected robots are on the
+ * field together for at least `minRun` consecutive frames between `from` and `to` (video seconds).
+ * Hidden robots make this an undercount at any one moment, but over a whole match every robot
+ * that drove shows up alongside the others at some point; a no-show never does.
+ */
+function robotsOnField(frames, frameTimes, from = 0, to = Infinity, { minRun = 2 } = {}) {
+  const longest = new Array(8).fill(0);
+  const run = new Array(8).fill(0);
+  for (let i = 0; i < frames.length; i++) {
+    const t = frameTimes ? frameTimes[i] : i;
+    if (t < from || t > to) continue;
+    const pts = [];
+    for (const p of frames[i]) if (pts.every((q) => separate(p, q)) && supported(frames, i, p)) pts.push(p);
+    for (let k = 1; k < 8; k++) {
+      run[k] = pts.length >= k ? run[k] + 1 : 0;
+      if (run[k] > longest[k]) longest[k] = run[k];
+    }
+  }
+  let k = 0;
+  while (k < 7 && longest[k + 1] >= minRun) k++;
+  return { count: Math.min(6, k), longest: longest.slice(1) };
+}
+
+/**
+ * Slot labels for tracking `count` robots when fewer than six played: the slots past the
+ * number of robots that start on each side become NO_SHOW (within a side, slots run near to far).
+ */
+function noShowSlots(frames, frameTimes, count, startTime, labels) {
+  const seed = chooseStart(frames, frameTimes, count, startTime);
+  const pts = seed.points || [];
+  const left = Math.min(3, pts.filter((p) => p.x < 0.5).length);
+  const right = Math.min(3, count - left);
+  return labels.map((l, i) => (i < 3 ? (i < left ? l : NO_SHOW) : (i - 3 < right ? l : NO_SHOW)));
 }
 
 /**
@@ -473,7 +519,7 @@ function chooseStart(frames, frameTimes, count, startTime = 0) {
  * cover the whole match instead of beginning late.
  */
 function backfill(out, frames, frameTimes, startIndex, startTime, robots, trackerOpts) {
-  if (!frameTimes || !(startTime > 0) || frameTimes[startIndex] - startTime < BACKFILL_MIN_GAP) return;
+  if (!frameTimes || startTime == null || !(startTime >= 0) || frameTimes[startIndex] - startTime < BACKFILL_MIN_GAP) return;
   let from = startIndex;
   while (from > 0 && frameTimes[from - 1] >= startTime) from--;
   // Same frames in reverse with time negated, so the filter still sees time moving forward.
@@ -559,5 +605,5 @@ function dropOverlayDetections(detections, layout) {
 module.exports = {
   Point, Line, hungarian, estimateXcoord, estimateYcoord,
   DEFAULT_CALIBRATION, parseCalibrationText, serializeCalibration, validateCalibration,
-  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW, AUTO_SECONDS, dropOverlayDetections,
+  extractFrames, trackRobots, describeStart, historyToCsv, NO_SHOW, AUTO_SECONDS, dropOverlayDetections, robotsOnField, noShowSlots,
 };

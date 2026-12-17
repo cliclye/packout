@@ -4,7 +4,7 @@ import ToolInstaller from '../components/ToolInstaller';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasDesktop, mediaUrl } from '../api';
 import { store, useApp, useCurrent } from '../store';
-import { Badge, Button, Card, Empty, Field, Icon, LogBox, PageHeader, Progress, Segmented, Spinner, Stat, confirmDialog, fmt } from '../components/ui';
+import { Badge, Button, Card, Empty, Field, Icon, JobTimer, LogBox, PageHeader, Progress, Segmented, Spinner, Stat, confirmDialog, fmt } from '../components/ui';
 import Calibration from '../components/Calibration';
 import FieldView, { FieldLegend } from '../components/FieldView';
 import PathReplay from '../components/PathReplay';
@@ -431,7 +431,7 @@ export default function Trace() {
       setStartInfo(d);
       return d.time;
     } catch {
-      return 0;
+      return null; // unknown: the tracker then starts wherever it first sees every robot
     } finally {
       setDetectingStart(false);
     }
@@ -542,6 +542,7 @@ export default function Trace() {
     if (!run?.videoExists) return;
     const v = document.createElement('video');
     v.muted = true;
+    v.crossOrigin = 'anonymous'; // without this the canvas is tainted and the frame can't be saved
     v.src = mediaUrl(run.videoPath);
     await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('Could not read the video to make a preview frame.')); });
     v.currentTime = Math.min(10, (v.duration || 20) / 2);
@@ -556,7 +557,8 @@ export default function Trace() {
   }, [run?.id, run?.videoExists, run?.videoPath]);
 
   useEffect(() => {
-    if (step === 'track' && run && !run.coverPath && run.videoExists) captureFrame().catch(() => {});
+    // a real frame for the preview as soon as the video is on disk (detection replaces it with its own cover later)
+    if (step !== 'source' && run && !run.coverPath && run.videoExists) captureFrame().catch(() => {});
   }, [step, run?.id, run?.coverPath, run?.videoExists]);
 
   if (!hasDesktop) {
@@ -665,7 +667,7 @@ export default function Trace() {
               ) : (
                 <div className="stack">
                   <code className="pipe-source">{run.source}</code>
-                  {dl.busy ? <Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /> : <div><Button variant="primary" icon="download" disabled={busy} onClick={doDownload}>Download video</Button></div>}
+                  {dl.busy ? <div className="stack" style={{ gap: 8 }}><Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /><JobTimer busy={dl.busy} value={dl.value} /></div> : <div><Button variant="primary" icon="download" disabled={busy} onClick={doDownload}>Download video</Button></div>}
                 </div>
               )}
               {dl.busy && <div><Button size="sm" onClick={cancel}>Cancel</Button></div>}
@@ -681,6 +683,7 @@ export default function Trace() {
             ) : det.busy ? (
               <div className="stack">
                 <Progress value={det.value} indeterminate={!det.value} label={det.detail.includes('bumper') ? 'Reading bumpers' : 'Detecting robots'} detail={det.detail} />
+                <JobTimer busy={det.busy} value={det.value} phase={det.detail.includes('bumper') ? 'Reading bumpers' : 'Detecting robots'} />
                 <div><Button size="sm" onClick={cancel}>Cancel</Button></div>
               </div>
             ) : (
@@ -698,7 +701,7 @@ export default function Trace() {
 
       <div className="card trace-preview">
         <div className={`preview-frame ${coverSrc ? '' : 'empty'}`}>
-          {coverSrc ? <img src={coverSrc} alt="Frame from the match video" /> : <span><Icon name="film" size={26} /><small>{run.videoExists ? 'Preview appears after detection' : 'No video yet'}</small></span>}
+          {coverSrc ? <img src={coverSrc} alt="Frame from the match video" /> : <span className="preview-empty"><span className="preview-icon"><Icon name={dl.busy ? 'download' : 'film'} size={22} /></span><strong>{dl.busy ? 'Downloading the match video…' : run.videoExists ? 'Loading a preview frame…' : 'No video yet'}</strong><small>{run.videoExists || dl.busy ? 'A frame from the match shows here.' : 'Download the video to see a preview.'}</small></span>}
           {det.busy && <div className="scanline" />}
         </div>
         <div className="card-body">
@@ -821,7 +824,14 @@ export default function Trace() {
             )}
             {autoTeams.busy && <Progress value={autoTeams.value} indeterminate={!autoTeams.value} label="Identifying teams" detail={autoTeams.detail} />}
             {duplicates && <div className="notice error">Each team can occupy only one slot. Correct the repeated number before tracking.</div>}
-            {auto?.missingSlot != null && <div className="notice warn">Only five distinct robots were visible together. Check {auto.missingSlot < 3 ? 'left' : 'right'} slot 3 before tracking.</div>}
+            {auto?.missingSlot != null && <div className="notice warn">One robot was not clearly visible at the start. Check the {auto.missingSlot < 3 ? 'left' : 'right'} side before tracking.</div>}
+            {auto?.noShows?.length > 0 && (
+              <div className={`notice ${auto.noShowSure ? 'ok' : 'warn'}`}>
+                <strong>{auto.noShows.join(' and ')} did not play.</strong>{' '}
+                Only {auto.robotsOnField} robots are ever on the field together and {auto.noShows.length === 1 ? 'its number is' : 'their numbers are'} never read on a bumper, so {auto.noShows.length === 1 ? 'its slot is' : 'their slots are'} marked no-show.
+                {!auto.noShowSure && ' A robot hidden for most of the match can look like this — check the video, and untick no-show if the team did play.'}
+              </div>
+            )}
             {autoTeams.error && <div className="notice warn">{autoTeams.error}</div>}
             {auto && (
               <div className={`notice ${auto.sure.every(Boolean) ? 'ok' : ''}`}>
@@ -870,6 +880,7 @@ export default function Trace() {
         {!calibTouched && <div className="notice warn">The field outline is still at its default position. Drag the four yellow dots onto this video’s field corners first — tracking quality depends on it.</div>}
         {trackError && <div className="notice error">{trackError}</div>}
         {tracking && trackProgress && <Progress value={trackProgress.value} indeterminate={!trackProgress.value} label="Checking bumper numbers" detail={trackProgress.detail} />}
+        {tracking && trackProgress && <JobTimer busy={tracking} value={trackProgress.value} phase="Checking bumpers" />}
         {!manual && <Button variant="primary" icon="route" loading={tracking} disabled={!canTrack} onClick={() => track()}>Track robots</Button>}
       </div>
     </div>
