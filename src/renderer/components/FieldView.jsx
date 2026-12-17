@@ -209,12 +209,21 @@ export default function FieldView({ runs = [], filter = 'both', mode = 'paths', 
   );
 }
 
-export function FieldLegend({ mode }) {
+export function FieldLegend({ mode, teams }) {
   if (mode === 'heat') {
     return (
       <div className="legend">
         <span className="legend-grad" />
         <span>Low → high time spent</span>
+      </div>
+    );
+  }
+  // paths drawn one colour per robot: the legend names the robots instead of auto/teleop
+  if (teams && teams.length) {
+    return (
+      <div className="legend">
+        {teams.map((t) => <span key={t.label}><i className="dot" style={{ background: t.color }} /> {t.label}</span>)}
+        <span><i className="dot" style={{ background: '#ffd60a' }} /> Start</span>
       </div>
     );
   }

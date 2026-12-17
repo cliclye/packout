@@ -123,6 +123,20 @@ function TbaVideoFinder({ defaultEvent, onPick }) {
   );
 }
 
+/** One stage of the detection checklist. Lives outside Trace so progress updates don't remount it. */
+const STAGE_ICON = { done: 'check', error: 'alert' };
+function PipeStage({ state, n, title, subtitle, children }) {
+  return (
+    <div className={`pipe-stage ${state}`}>
+      <div className="pipe-marker">{state === 'busy' ? <Spinner size={18} /> : STAGE_ICON[state] ? <Icon name={STAGE_ICON[state]} size={15} /> : n}</div>
+      <div className="pipe-body">
+        <div className="pipe-title"><strong>{title}</strong>{subtitle && <small>{subtitle}</small>}</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function Stepper({ step, reach, onGo, busy }) {
   const idx = STEPS.findIndex((s) => s.id === step);
   return (
@@ -611,18 +625,8 @@ export default function Trace() {
   );
 
   const envReady = Boolean(run && tools?.env?.ready && tools.roboflowKey && !setup.busy && (run.sourceType !== 'url' || tools.ytdlp));
-  const stage = (state) => ({ done: 'check', busy: null, todo: null, error: 'alert' }[state]);
   const dlState = run && (dl.busy ? 'busy' : dl.error ? 'error' : run.videoExists ? 'done' : 'todo');
   const detState = run && (det.busy ? 'busy' : det.error ? 'error' : run.hasDetections ? 'done' : 'todo');
-  const PipeStage = ({ state, n, title, subtitle, children }) => (
-    <div className={`pipe-stage ${state}`}>
-      <div className="pipe-marker">{state === 'busy' ? <Spinner size={18} /> : stage(state) ? <Icon name={stage(state)} size={15} /> : n}</div>
-      <div className="pipe-body">
-        <div className="pipe-title"><strong>{title}</strong>{subtitle && <small>{subtitle}</small>}</div>
-        {children}
-      </div>
-    </div>
-  );
 
   const processPanel = run && (
     <div className="trace-process">
@@ -702,7 +706,7 @@ export default function Trace() {
           <dl className="preview-meta">
             <div><dt>Source</dt><dd>{run.sourceType === 'url' ? 'Video link' : run.sourceType === 'file' ? 'Video file' : 'Detections file'}</dd></div>
             <div><dt>Created</dt><dd>{when(run.createdAt)}</dd></div>
-            <div><dt>Status</dt><dd>{result ? 'Tracked' : run.hasDetections ? 'Detected' : run.videoExists ? 'Downloaded' : 'Waiting'}</dd></div>
+            <div><dt>Status</dt><dd>{det.busy ? 'Detecting…' : dl.busy ? 'Downloading…' : result ? 'Tracked' : run.hasDetections ? 'Detected' : run.videoExists ? 'Downloaded' : 'Waiting'}</dd></div>
           </dl>
           <Button variant="primary" icon="arrowRight" disabled={!run.hasDetections || det.busy} onClick={() => setStep('track')} className="preview-next">Continue to field & teams</Button>
         </div>
@@ -884,7 +888,7 @@ export default function Trace() {
         {viewMode === 'replay'
           ? <PathReplay jump={jump} runs={replayRuns.filter((r) => !hidden.has(r.id))} colors={colors} labels={labels} filter={filter} videoSrc={run.videoExists ? mediaUrl(run.videoPath) : null} busy={tracking} calibration={corners} redOnLeft={redOnLeft} onMarkStart={(t) => { const v = Math.round(t * 10) / 10; setMatchStart(String(v)); track(null, v); }} />
           : <FieldView runs={resampled.filter((r) => !hidden.has(r.id))} colors={colors} labels={labels} filter={filter} mode={viewMode} />}
-        {viewMode !== 'replay' && <FieldLegend mode={viewMode} />}
+        {viewMode !== 'replay' && <FieldLegend mode={viewMode} teams={viewMode === 'paths' ? resampled.filter((r) => !hidden.has(r.id)).map((r) => ({ label: labels[r.id] || r.id, color: colors[r.id] })) : null} />}
         {viewMode === 'heat' && hidden.size < resampled.length && <p className="muted" style={{ marginTop: 6 }}>Combined time spent by {resampled.length - hidden.size} selected robot{resampled.length - hidden.size === 1 ? '' : 's'}. Toggle robots on the right to compare.</p>}
       </Card>
       <div className="col">
@@ -971,7 +975,7 @@ export default function Trace() {
           actions={
             <>
               {runs.length > 0 && (
-                <select className="select" disabled={busy} value={run?.id || ''} onChange={(e) => { const r = runs.find((x) => x.id === e.target.value); if (r) openRun(r); }} style={{ maxWidth: 280 }} aria-label="Open an analysis">
+                <select disabled={busy} value={run?.id || ''} onChange={(e) => { const r = runs.find((x) => x.id === e.target.value); if (r) openRun(r); }} aria-label="Open an analysis" className="select run-picker">
                   <option value="" disabled>Open an analysis…</option>
                   {runs.map((r) => <option key={r.id} value={r.id}>{(r.label || r.id) + ' · ' + when(r.createdAt) + (r.tracked ? ' · tracked' : r.hasDetections ? ' · detected' : '')}</option>)}
                 </select>

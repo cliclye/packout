@@ -17,6 +17,8 @@ export default function Calibration({ imageSrc, corners, onChange, redOnLeft = t
   const [img, setImg] = useState(null);
   const [failed, setFailed] = useState(false);
   const [drag, setDrag] = useState(-1);
+  // Margin around the frame so handles on the very edge (and their labels) are never cut off.
+  const geo = useRef({ W: 1280, H: 720, P: 32 });
 
   useEffect(() => {
     setImg(null);
@@ -40,14 +42,22 @@ export default function Calibration({ imageSrc, corners, onChange, redOnLeft = t
     if (!canvas) return;
     const W = img ? Math.min(img.naturalWidth, 1280) : 1280;
     const H = img ? Math.round((W * img.naturalHeight) / img.naturalWidth) : 720;
-    canvas.width = W;
-    canvas.height = H;
+    const P = Math.round(W / 40);
+    geo.current = { W, H, P };
+    canvas.width = W + 2 * P;
+    canvas.height = H + 2 * P;
     const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(P, P, W, H, Math.round(W / 70));
+    ctx.clip();
     ctx.fillStyle = '#16181f';
-    ctx.fillRect(0, 0, W, H);
-    if (img) ctx.drawImage(img, 0, 0, W, H);
+    ctx.fillRect(P, P, W, H);
+    if (img) ctx.drawImage(img, P, P, W, H);
+    ctx.restore();
 
-    const pt = (k) => [corners[k].x * W, corners[k].y * H];
+    const pt = (k) => [P + corners[k].x * W, P + corners[k].y * H];
     const [tl, bl, tr, br] = ['topLeft', 'bottomLeft', 'topRight', 'bottomRight'].map(pt);
     // translucent field fill + outline
     ctx.beginPath();
@@ -65,8 +75,8 @@ export default function Calibration({ imageSrc, corners, onChange, redOnLeft = t
     ctx.strokeStyle = 'rgba(0,0,0,.65)';
     const labels = redOnLeft ? [['Red alliance side', '#ff5a5f'], ['Blue alliance side', '#4d8dff']] : [['Blue alliance side', '#4d8dff'], ['Red alliance side', '#ff5a5f']];
     labels.forEach(([text, color], i) => {
-      const x = W * (i === 0 ? 0.06 : 0.56);
-      const y = H * 0.1;
+      const x = P + W * (i === 0 ? 0.06 : 0.56);
+      const y = P + H * 0.1;
       ctx.strokeText(text, x, y);
       ctx.fillStyle = color;
       ctx.fillText(text, x, y);
@@ -85,15 +95,25 @@ export default function Calibration({ imageSrc, corners, onChange, redOnLeft = t
       ctx.font = `700 ${Math.round(W / 70)}px -apple-system, system-ui, sans-serif`;
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(0,0,0,.8)';
-      ctx.strokeText(label, x + r + 5, y + 5);
+      // labels sit inside the field so they never run off the frame
+      const right = corners[k].x > 0.5;
+      ctx.textAlign = right ? 'right' : 'left';
+      const lx = right ? x - r - 5 : x + r + 5;
+      ctx.strokeText(label, lx, y + 5);
       ctx.fillStyle = '#fff';
-      ctx.fillText(label, x + r + 5, y + 5);
+      ctx.fillText(label, lx, y + 5);
+      ctx.textAlign = 'left';
     });
   }, [img, corners, redOnLeft, drag]);
 
   const rel = (e) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    return { x: (e.clientX - rect.left) / rect.width, y: (e.clientY - rect.top) / rect.height, rect };
+    const box = canvasRef.current.getBoundingClientRect();
+    const { W, H, P } = geo.current;
+    // pointer position in 0..1 field-frame coordinates, plus the on-screen size of the frame itself
+    const sx = box.width / (W + 2 * P);
+    const sy = box.height / (H + 2 * P);
+    const rect = { width: W * sx, height: H * sy };
+    return { x: ((e.clientX - box.left) / sx - P) / W, y: ((e.clientY - box.top) / sy - P) / H, rect };
   };
 
   const onDown = (e) => {
