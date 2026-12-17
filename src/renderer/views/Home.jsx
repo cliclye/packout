@@ -105,7 +105,7 @@ export default function Home() {
                   <li key={st.id} className={`step ${st.isDone ? 'done' : ''}`}>
                     <span className="step-dot">{st.isDone ? <Icon name="check" size={14} /> : i + 1}</span>
                     <span className="step-text"><strong>{st.title}</strong><small>{st.hint}</small></span>
-                    {!st.isDone && <Button size="sm" onClick={() => store.go(st.go)}>{st.action}</Button>}
+                    {!st.isDone && <Button size="sm" onClick={() => store.go(st.go, 'event')}>{st.action}</Button>}
                   </li>
                 ))}
               </ol>

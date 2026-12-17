@@ -337,6 +337,7 @@ async function ensureYtDlp({ force = false, onLog } = {}) {
 // --------------------------------------------------------------- download ---
 
 const YT_HINTS = [
+  [/could not find .*cookies database/i, 'The selected browser profile is missing or inaccessible. Check the browser in Settings → AI Trace & YouTube, or choose a local video file.'],
   [/sign in to confirm|not a bot|cookies/i, 'YouTube wants a signed-in session. In Settings choose "Use cookies from browser" (e.g. Chrome) and try again.'],
   [/n challenge|javascript runtime|js runtime|deno/i, 'This yt-dlp needs a JavaScript runtime for YouTube. Install Deno (brew install deno) or Node, and keep yt-dlp up to date (yt-dlp -U).'],
   [/unsupported url/i, 'yt-dlp does not recognise that URL.'],
@@ -476,7 +477,7 @@ async function detect(id) {
     onStart: track,
     onLine: (line) => {
       const m = /^PROGRESS (\d+) (\d+)/.exec(line);
-      if (m) emit({ runId: id, job: 'detect', type: 'progress', value: Math.min(1, +m[1] / Math.max(1, +m[2])), detail: `${m[1]} / ${m[2]} frames` });
+      if (m) emit({ runId: id, job: 'detect', type: 'progress', value: 0.45 * Math.min(1, +m[1] / Math.max(1, +m[2])), detail: `${m[1]} / ${m[2]} frames` });
       else if (/^FEATURES/.test(line)) hasFeatures = true;
       else if (/^NOTE /.test(line)) emit({ runId: id, job: 'detect', type: 'log', message: line.slice(5) });
       else if (!/^(DONE|WARNING|INFO)/.test(line) || /^DONE/.test(line)) emit({ runId: id, job: 'detect', type: 'log', message: line });
@@ -492,7 +493,7 @@ async function detect(id) {
   if (!hasFeatures) await addAppearance(id, output);
   // Bumper text for the identity check, while we're at it: Track robots then only re-scores it.
   try {
-    await ensureBumperText(id, (v) => emit({ runId: id, job: 'detect', type: 'progress', value: v, detail: 'Finding bumper numbers (for checking which robot is which)' }));
+    await ensureBumperText(id, (v) => emit({ runId: id, job: 'detect', type: 'progress', value: 0.45 + 0.55 * v, detail: 'Finding bumper numbers' }));
   } catch (e) {
     if (/Cancelled/.test(e.message)) throw e;
     emit({ runId: id, job: 'detect', type: 'log', message: `Bumper numbers will be found when you track: ${e.message}` });
@@ -599,13 +600,11 @@ async function detectStart(id, { calibration } = {}) {
   const fps = detections[0]?.frame_fps || 30;
   const { frames, frameTimes } = scout.extractFrames(detections, calibration || run.calibration || scout.DEFAULT_CALIBRATION, 0);
   const motion = matchstart.fromMotion(frames, frameTimes);
-  if (motion) return motion;
   const overlay = await readOverlay(id, fps);
-  if (overlay) {
-    const clock = matchstart.fromClock(overlay.map((o) => ({ time: (o.frame - 1) / fps, tokens: o.tokens.map((t) => t.text) })), scout.AUTO_SECONDS || 20);
-    if (clock) return clock;
-  }
-  return matchstart.fromFirstFull(frames, frameTimes);
+  const clock = overlay && matchstart.fromClock(overlay.map((o) => ({
+    time: (o.frame - 1) / fps, tokens: o.tokens.map((t) => t.text),
+  })), scout.AUTO_SECONDS);
+  return matchstart.chooseStart(motion, clock) || matchstart.fromFirstFull(frames, frameTimes);
 }
 
 /**
@@ -783,7 +782,8 @@ async function identifyTeams(id, params) {
   return {
     ok: true,
     slots: placeholders.map((p) => all[p].team),
-    sure: placeholders.map((p) => all[p].sure),
+    missingSlot: result.missingSlot,
+    sure: placeholders.map((p, i) => i !== result.missingSlot && all[p].sure),
     // per slot: the alliance of the team placed there, and the bumper colour seen at the start
     alliances: placeholders.map((p) => all[p].alliance || null),
     teamAlliances: { red: alliances.red.map(String), blue: alliances.blue.map(String) },
@@ -804,11 +804,18 @@ async function identifyTeams(id, params) {
 
 // ---------------------------------------------------------------- tracking --
 
+let lastDetections;
 function loadDetections(id) {
   const file = path.join(runDir(id), 'output.json');
   if (!fs.existsSync(file)) throw new Error('No detections yet — run detection first.');
-  const all = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return scout.dropOverlayDetections(all, readRun(id)?.layout);
+  const layout = readRun(id)?.layout;
+  const { mtimeMs, size, ctimeMs } = fs.statSync(file);
+  const key = JSON.stringify([file, mtimeMs, ctimeMs, size, layout]);
+  if (lastDetections?.key === key) return lastDetections.rows;
+  const rows = scout.dropOverlayDetections(JSON.parse(fs.readFileSync(file, 'utf8')), layout);
+  // Keep at most one normal-size video in memory across setup and retracking.
+  lastDetections = size <= 24 * 1024 * 1024 ? { key, rows } : null;
+  return rows;
 }
 
 /** Finds the video's picture-in-picture panels once (about a second) and saves them on the run. */
@@ -860,14 +867,14 @@ async function ensureBumperText(id, onProgress = () => {}) {
   const detectedAt = fs.statSync(path.join(dir, 'output.json')).mtimeMs;
   try {
     const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
-    if (meta.version === 1 && meta.detectedAt === detectedAt && fs.existsSync(file)) return meta;
+    // Existing analyses keep their cached OCR. Re-running detection refreshes it.
+    if ([1, 2].includes(meta.version) && meta.detectedAt === detectedAt && fs.existsSync(file)) return meta;
   } catch { /* not prepared yet */ }
   const run = getRun(id);
   const detections = loadDetections(id);
   const boxes = bumperBoxes(detections);
   const jobFile = path.join(dir, 'bumper-text-job.json');
   writeFileAtomic(jobFile, JSON.stringify({ mode: 'prepare', video: run.videoPath, frame_width: detections[0]?.frame_width || null, boxes }));
-  fs.rmSync(file, { force: true });
   const res = await runProcess(venvPython(), [resourcePath('ai', 'teamreader.py'), '--job', jobFile, '--output', file, '--models', ocrDir()], {
     cwd: dir,
     env: richEnv({}),
@@ -879,7 +886,7 @@ async function ensureBumperText(id, onProgress = () => {}) {
   });
   if (wasCancelled()) throw new Error('Cancelled');
   if (res.code !== 0 || !fs.existsSync(file)) throw new Error('Could not find bumper numbers: ' + res.tail.split('\n').slice(-2).join(' '));
-  const meta = { version: 1, detectedAt, boxes };
+  const meta = { version: 2, detectedAt, boxes };
   writeFileAtomic(metaFile, JSON.stringify(meta));
   return meta;
 }

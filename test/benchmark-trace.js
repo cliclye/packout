@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
+const { checkLandmarks } = require('./trace-landmarks');
 
 if (!process.argv[2]) throw new Error('Pass a saved Packout run directory.');
 const source = path.resolve(process.argv[2]);
@@ -95,7 +96,10 @@ async function benchmark() {
   const csv = ai.saveCsv({ robots: tracked.robots, dir: path.join(root, 'csv') });
   timings.trackAndExport = seconds(trackTime);
   timings.total = seconds(start);
-  assert.equal(csv.length, 6);
+  const { usablePoint } = require('../src/shared/pathData');
+  assert.equal(tracked.robots.length, 6);
+  assert.equal(csv.length, tracked.robots.filter(r => r.history.filter(usablePoint).length >= 2).length);
+  assert(csv.length >= (tracked.missingSlot == null ? 6 : 5), 'Unexpected missing track exports');
   const output = path.join(dir, 'output.json');
   const rows = read(output);
   const results = {
@@ -103,7 +107,8 @@ async function benchmark() {
     matchStart, slots: teams.slots, sure: teams.sure, checks: tracked.verify.checks,
     pathHash: digest(JSON.stringify(tracked)), csvHashes: csv.map(hash),
   };
-  console.log(JSON.stringify({ timings, results }, null, 2));
+  const landmarks = checkLandmarks(videoHash, tracked.robots, calibration, teams.redOnLeft);
+  console.log(JSON.stringify({ timings, results, landmarks }, null, 2));
   if (previous) assert.deepEqual(results, previous.results, 'Trace outputs differ from the reference run');
 }
 

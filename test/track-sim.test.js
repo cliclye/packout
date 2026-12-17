@@ -195,8 +195,8 @@ assert(out.jumps[1] <= out.jumps[0], 'improved tracker should not jump more');
 // Pin the accuracy budget to the standard eight matches. Smaller samples
 // can have very different occlusions and are useful for quick experiments.
 if (!offset && seeds === 8 && !TRACKER && !process.env.OFF) {
-  assert(out.mean[1] < (WITH_COLOR ? 0.08 : 0.25), `mean error regressed: ${out.mean[1]}`);
-  assert(out.idWrong[1] < (WITH_COLOR ? 0.22 : 0.65), `wrong-robot time regressed: ${out.idWrong[1]}`);
+  assert(out.mean[1] < (WITH_COLOR ? 0.025 : 0.25), `mean error regressed: ${out.mean[1]}`);
+  assert(out.idWrong[1] < (WITH_COLOR ? 0.08 : 0.65), `wrong-robot time regressed: ${out.idWrong[1]}`);
   assert(out.stale[1] < 0.005, 'accuracy must not come from losing tracks');
 }
 // A stray box at the right position but implausible size must not pull a
@@ -257,5 +257,42 @@ if (!offset && seeds === 8 && !TRACKER && !process.env.OFF) {
   frames[2] = [point(0.8, 0.4)];
   trackOffline(frames, frames[0], ['1'], 0, new Set(), { onFrame: (_, t, assignment) => matched.push(assignment[0]) });
   assert.deepStrictEqual(matched, [-1, 0]);
+}
+// A duplicate box cannot stand in for a sixth starter. Preserve the empty
+// slot on the correct alliance, and prefer a later complete set if available.
+{
+  const teams = ['1', '2', '3', '4', '5', '6'];
+  for (const missing of [2, 5]) {
+    const frames = Array.from({ length: 12 }, (_, i) => {
+      const row = teams.map((_, j) => {
+        const x = j < 3 ? 0.25 : 0.75;
+        const y = 0.8 - 0.3 * (j % 3);
+        return Object.assign(new scout.Point(x, y, i / 30), { w: 0.05, conf: 0.95,
+          box: [x, y, x + 0.05, y + 0.1], f: j < 3 ? [0.3, 0] : [0, 0.3] });
+      });
+      if (i < 6) row[missing] = { ...row[missing - 1] };
+      return row;
+    });
+    const run = rows => scout.trackRobots(rows, new Set(), teams);
+    const partial = run(frames.slice(0, 6));
+    assert.strictEqual(partial.missingSlot, missing);
+    assert.deepStrictEqual(partial.robots.map(r => r.team), teams);
+    assert.deepStrictEqual(partial.robots.filter(r => !r.history.length).map(r => r.team), [teams[missing]]);
+    const manual = scout.trackRobots(frames.slice(0, 6), new Set(), teams, {
+      startTime: 2 / 30, frameTimes: frames.slice(0, 6).map(row => row[0].time),
+      manualStarts: { left: [0.2, 0.5, 0.8], right: [0.2, 0.5, 0.8] },
+    });
+    assert.strictEqual(manual.autoStartFound, false);
+    assert.strictEqual(manual.firstFrameIndex, 2);
+    assert.strictEqual(manual.missingSlot, null);
+    // A supplied coordinate alone must not fabricate a path.
+    assert.deepStrictEqual(manual.robots.filter(r => !r.history.length).map(r => r.team), [teams[missing]]);
+    assert(manual.robots.every(r => !r.history.length || r.history[0].time >= 0.066));
+    const complete = run(frames);
+    assert.strictEqual(complete.missingSlot, null);
+    assert.strictEqual(complete.firstFrameIndex, 6);
+    assert.throws(() => run(frames.slice(0, 6).map(row => row.map(p => ({ ...p, f: null })))),
+      { code: 'NO_START_FRAME' });
+  }
 }
 console.log('ok');

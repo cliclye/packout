@@ -248,10 +248,10 @@ def text_regions(crop, max_regions=3):
     return out
 
 
-# Enlarge small digits, then only send the bumper half of the padded
-# robot to CRAFT. Each tile costs 28% fewer pixels than a 320 x 320 square.
-TILE = 384
-TILE_HEIGHT = 192
+# Keep the original magnification but trim padding around the bumper.
+# The darkest channel suppresses both red and blue behind white lettering.
+TILE = 288
+TILE_HEIGHT = 112
 
 
 def _warp_quad(img, quad, pad=0.15):
@@ -284,15 +284,16 @@ def detect_text_regions(crops, on_progress=None):
         if on_progress:
             on_progress(s / max(1, len(crops)))
         group = crops[s : s + per]
-        mos = np.zeros((TILE_HEIGHT * 4, TILE * 4, 3), np.uint8)
+        mos = np.zeros((TILE_HEIGHT * 4, TILE * 4), np.uint8)
         tiles = []
         for i, c in enumerate(group):
             y, x = (i // 4) * TILE_HEIGHT, (i % 4) * TILE
             tile = mos[y : y + TILE_HEIGHT, x : x + TILE]
             if c.size:
-                tile[:] = cv2.resize(c, (TILE, TILE), interpolation=cv2.INTER_CUBIC)[-TILE_HEIGHT:]
+                enlarged = cv2.resize(c, (384, 384), interpolation=cv2.INTER_CUBIC)
+                tile[:] = enlarged[224:336, 48:336].min(axis=2)
             tiles.append(tile)
-        hl, fl = reader.detect(mos, canvas_size=TILE * 4, mag_ratio=1.0, text_threshold=0.35, low_text=0.2, link_threshold=0.3, min_size=8)
+        hl, fl = reader.detect(cv2.cvtColor(mos, cv2.COLOR_GRAY2BGR), canvas_size=TILE * 4, mag_ratio=1.0, text_threshold=0.35, low_text=0.2, link_threshold=0.3, min_size=8)
         quads = [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]] for x0, x1, y0, y1 in hl[0]] + [list(map(list, q)) for q in fl[0]]
         for q in quads:
             q = np.array(q, np.float32)
@@ -301,7 +302,7 @@ def detect_text_regions(crops, on_progress=None):
             if i >= len(group) or i < 0:
                 continue
             q -= [(i % 4) * TILE, (i // 4) * TILE_HEIGHT]
-            r = _warp_quad(tiles[i].min(axis=2), q)
+            r = _warp_quad(tiles[i], q)
             if r is not None and r.shape[0] >= 4:
                 out[s + i].append(r)
                 out[s + i].append(cv2.rotate(r, cv2.ROTATE_180))

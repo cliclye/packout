@@ -152,8 +152,6 @@ function validateCalibration(c) {
 
 // Fraction of the box height (from the top) used as the robot's floor position.
 const FOOTPRINT = 0.85;
-// Consecutive frames that must all show every robot before tracking starts.
-const START_STABLE_FRAMES = 6;
 // Length of the autonomous period (2026 REBUILT: 20 s).
 const AUTO_SECONDS = 20;
 // Distance (field widths) a robot must move before it counts as driving, and the
@@ -311,13 +309,15 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
   const amountShows = leftShows + rightShows;
   if (amountShows === 0) throw new Error('At least one team must show up.');
 
-  let firstFrameIndex = legacy ? 0 : findStartFrame(frames, frameTimes, amountShows, startTime);
+  const seed = !legacy && chooseStart(frames, frameTimes, amountShows, startTime);
+  let firstFrameIndex = legacy ? 0 : seed.index;
   if (legacy) while (firstFrameIndex < frames.length && frames[firstFrameIndex].length !== amountShows) firstFrameIndex++;
-  const autoStartFound = firstFrameIndex < frames.length;
+  const partial = !legacy && seed.missing != null;
+  const autoStartFound = firstFrameIndex < frames.length && !(partial && manualStarts);
 
   let starting;
   if (autoStartFound) {
-    starting = frames[firstFrameIndex].slice(0, amountShows);
+    starting = legacy ? frames[firstFrameIndex].slice(0, amountShows) : seed.points;
   } else {
     if (!manualStarts) {
       const err = new Error(
@@ -335,15 +335,21 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
     }
     const bad = [...left, ...right].find((y) => !Number.isFinite(y) || y < 0 || y > 1);
     if (bad !== undefined) throw new Error(`Invalid starting coordinate "${bad}": use values from 0.0 to 1.0.`);
-    firstFrameIndex = 0;
-    starting = [...left.map((y) => new Point(0.25, y, 0)), ...right.map((y) => new Point(0.75, y, 0))];
+    // Manual coordinates describe the match start, even with pre-match footage.
+    firstFrameIndex = !legacy && frameTimes && startTime > 0
+      ? frameTimes.findIndex(t => t >= startTime) : 0;
+    if (firstFrameIndex < 0) throw new Error('The selected start is past the end of the video.');
+    const time = legacy ? 0 : frameTimes?.[firstFrameIndex] ?? 0;
+    starting = [...left.map((y) => new Point(0.25, y, time)), ...right.map((y) => new Point(0.75, y, time))];
   }
 
   // Left-most robots belong to the left alliance; within a side, larger y
   // (closer to the camera) comes first — matching the team entry order.
+  if (partial && autoStartFound) shows[seed.missing] = false;
+  const nLeft = shows.slice(0, 3).filter(Boolean).length;
   starting.sort((a, b) => a.x - b.x);
-  const leftHalf = starting.slice(0, leftShows).sort((a, b) => b.y - a.y);
-  const rightHalf = starting.slice(leftShows, leftShows + rightShows).sort((a, b) => b.y - a.y);
+  const leftHalf = starting.slice(0, nLeft).sort((a, b) => b.y - a.y);
+  const rightHalf = starting.slice(nLeft).sort((a, b) => b.y - a.y);
 
   const robots = [];
   let li = 0;
@@ -356,6 +362,7 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
     const trackerOpts = { ...(opts.tracker || {}), redOnLeft };
     const out = trackOffline(frames, robots.map((r) => r.pos), robots.map((r) => r.team), firstFrameIndex, autoFrames, { ...trackerOpts, onProgress });
     backfill(out, frames, frameTimes, firstFrameIndex, startTime, robots, trackerOpts);
+    if (partial && autoStartFound) out.splice(seed.missing, 0, { team: teams[seed.missing], history: [] });
     // Auto is a fixed window after the match starts. The detector's Auto/Tele Op
     // classes are too unreliable to use, so the window comes from (in order) the
     // user's teleop time, the user's match start, or when the robots start moving.
@@ -367,6 +374,7 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
     return {
       matchStart: Math.round(matchStart * 10) / 10,
       autoEnd: Math.round(autoEnd * 10) / 10,
+      missingSlot: partial && autoStartFound ? seed.missing : null,
       firstFrameIndex,
       autoStartFound,
       totalFrames: frames.length,
@@ -398,28 +406,63 @@ function trackRobots(frames, autoFrames, teams, opts = {}) {
   };
 }
 
-/**
- * First frame (at or after `startTime`) that shows every robot and keeps doing
- * so for START_STABLE_FRAMES frames. A single frame with N boxes is often a
- * fluke (a missed robot plus a false positive), which seeds the whole match with
- * a wrong start; sustained visibility is a far better sign that the boxes are the
- * real robots. Falls back to the first frame with enough boxes, then -1 -> frames.length.
- */
-function findStartFrame(frames, frameTimes, amountShows, startTime = 0) {
-  let from = 0;
-  if (frameTimes && startTime > 0) while (from < frames.length && frameTimes[from] < startTime) from++;
-  let firstEnough = -1;
-  let run = 0;
-  for (let i = from; i < frames.length; i++) {
-    if (frames[i].length >= amountShows) {
-      if (firstEnough === -1) firstEnough = i;
-      run++;
-      if (run >= START_STABLE_FRAMES) return i - START_STABLE_FRAMES + 1;
-    } else {
-      run = 0;
+// A second, smaller box on the same robot is not another starter. This
+// matters when only part of the field is visible above the broadcast overlay.
+function separate(a, b) {
+  if ((a.x - b.x) ** 2 + ((a.y - b.y) / 2) ** 2 < 0.018 ** 2) return false;
+  if (!a.box || !b.box) return true;
+  const [x, y, r, s] = a.box;
+  const [l, t, u, v] = b.box;
+  const shared = Math.max(0, Math.min(r, u) - Math.max(x, l)) * Math.max(0, Math.min(s, v) - Math.max(y, t));
+  return shared < 0.5 * Math.min((r - x) * (s - y), (u - l) * (v - t));
+}
+
+// A robot may blink out for one frame, so check each starter for local
+// support instead of requiring every frame to have exactly six boxes.
+function supported(frames, i, p) {
+  let hits = 0;
+  let confidence = p.conf ?? 1;
+  for (let j = Math.max(0, i - 3); j <= Math.min(frames.length - 1, i + 3); j++) {
+    if (j === i) continue;
+    const hit = frames[j].find(q => {
+      const dt = Math.abs(p.time - q.time);
+      return dt < 0.35 && (p.x - q.x) ** 2 + ((p.y - q.y) / 2) ** 2 < (0.026 + 0.3 * dt) ** 2;
+    });
+    if (hit) {
+      confidence += hit.conf ?? 1;
+      hits++;
     }
   }
-  return firstEnough === -1 ? frames.length : firstEnough;
+  return hits >= 2 && confidence / (hits + 1) >= 0.52;
+}
+
+function chooseStart(frames, frameTimes, count, startTime = 0) {
+  let fallback;
+  let partial;
+  for (let i = 0; i < frames.length; i++) {
+    if (frameTimes && frameTimes[i] < startTime) continue;
+    if (frames[i].length < count && (partial || count !== 6 || frames[i].length < 5)) continue;
+    const points = [];
+    for (const p of frames[i]) {
+      if (points.every(q => separate(p, q))) points.push(p);
+      if (points.length === count) break;
+    }
+    if (points.length === count) {
+      fallback ??= { index: i, points };
+      if (points.every(p => supported(frames, i, p))) return { index: i, points };
+    } else if (!partial && count === 6 && points.length === 5 && points.every(p => p.box && p.f && supported(frames, i, p))) {
+      const red = points.filter(p => p.f[0] - p.f[1] > 0.04);
+      const blue = points.filter(p => p.f[1] - p.f[0] > 0.04);
+      if (red.length + blue.length === 5 && Math.min(red.length, blue.length) === 2) {
+        const left = points.filter(p => p.x < 0.5);
+        const right = points.filter(p => p.x >= 0.5);
+        if ([red, blue].some(group => group.length === left.length && group.every(p => left.includes(p)))) {
+          partial = { index: i, points, missing: left.length === 2 ? 2 : 5 };
+        }
+      }
+    }
+  }
+  return fallback || partial || { index: frames.length };
 }
 
 /**
@@ -479,7 +522,7 @@ function describeStart(frames, teams, opts = {}) {
   const amountShows = teams.filter((t) => t !== NO_SHOW).length;
   const idx = opts.legacy
     ? (() => { let i = 0; while (i < frames.length && frames[i].length !== amountShows) i++; return i; })()
-    : findStartFrame(frames, opts.frameTimes, amountShows, opts.startTime);
+    : chooseStart(frames, opts.frameTimes, amountShows, opts.startTime).index;
   if (idx >= frames.length) return { found: false, amountShows, totalFrames: frames.length };
   return {
     found: true,

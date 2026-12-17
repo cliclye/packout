@@ -152,7 +152,7 @@ function VideoOverlay({ runs, colors, labels, time, calibration, redOnLeft }) {
  *
  * Space plays/pauses, ←/→ skip 5 s (with Shift: 1 s), F toggles full screen.
  */
-export default function PathReplay({ runs, colors, labels, filter, videoSrc, onMarkStart, busy, calibration, redOnLeft }) {
+export default function PathReplay({ jump, runs, colors, labels, filter, videoSrc, onMarkStart, busy, calibration, redOnLeft }) {
   const [t, setT] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState('1');
@@ -189,6 +189,15 @@ export default function PathReplay({ runs, colors, labels, filter, videoSrc, onM
     if (v && hasVideo) v.currentTime = clamped;
     setT(clamped);
   }, [hasVideo, min, max]);
+
+  const lastJump = useRef(null);
+  useEffect(() => {
+    if (!jump || lastJump.current === jump) return;
+    lastJump.current = jump;
+    setPlaying(false);
+    seek(jump.time);
+    rootRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [jump, seek]);
 
   useEffect(() => { setHasVideo(Boolean(videoSrc)); }, [videoSrc]);
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = rate; }, [rate, hasVideo]);

@@ -6,7 +6,8 @@
  *   2. Overlay clock: match videos posted on The Blue Alliance usually begin
  *      with autonomous already running, so there is no still period. The score
  *      overlay's clock then says how far in we are: "0:18" during a 20 s
- *      autonomous means the match started 2 s earlier.
+ *      autonomous means the match started 2 s earlier. A clear countdown
+ *      also corrects late motion estimates when the camera hides robots.
  *   3. Otherwise: the first frame that shows every robot.
  *
  * Pure functions over scout.extractFrames output and OCR tokens.
@@ -56,12 +57,16 @@ function fromMotion(frames, frameTimes) {
   let movingRun = 0;
   let movingBeforeStill = 0; // seconds of movement before any long still period
   let lastT = null;
+  let lastObserved = -Infinity;
   for (let i = 0; i < frames.length; i++) {
     const t = frameTimes[i];
     const dt = lastT === null ? 0 : Math.min(0.5, t - lastT);
     lastT = t;
     const m = maxMotion(frames, frameTimes, i);
     if (m === null) { movingRun = 0; continue; }
+    // Missing frames are not evidence that the field stayed still.
+    if (t - lastObserved > LAG) { stillSince = null; movingRun = 0; }
+    lastObserved = t;
     const settled = stillSince !== null && t - stillSince >= STILL_FOR;
     if (m < STILL_EPS) {
       if (stillSince === null) stillSince = t;
@@ -107,8 +112,7 @@ function clockSeconds(text) {
 function fromClock(reads, autoSeconds = 20) {
   const implied = [];
   for (const r of reads) {
-    for (const tok of r.tokens) {
-      const c = clockSeconds(tok);
+    for (const c of new Set(r.tokens.map(clockSeconds))) {
       if (c === null || c > autoSeconds || c === 0) continue;
       implied.push(r.time - (autoSeconds - c));
     }
@@ -128,6 +132,12 @@ function fromClock(reads, autoSeconds = 20) {
   return { time: Math.max(0, Math.round(t * 10) / 10), source: 'clock', agree: group.length };
 }
 
+function chooseStart(motion, clock) {
+  if (!motion) return clock;
+  if (clock && clock.agree >= 3 && Math.abs(clock.time - motion.time) > 1.5) return clock;
+  return motion;
+}
+
 /** First frame with at least `count` robots (the field is in view and robots are placed). */
 function fromFirstFull(frames, frameTimes, count = 6) {
   for (let n = count; n >= MIN_ROBOTS; n--) {
@@ -137,4 +147,4 @@ function fromFirstFull(frames, frameTimes, count = 6) {
   return { time: 0, source: 'first-frame' };
 }
 
-module.exports = { fromMotion, fromClock, fromFirstFull, clockSeconds, maxMotion };
+module.exports = { fromMotion, fromClock, chooseStart, fromFirstFull, clockSeconds, maxMotion };

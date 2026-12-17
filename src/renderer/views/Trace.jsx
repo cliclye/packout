@@ -1,3 +1,5 @@
+import TraceLibrary from '../components/TraceLibrary';
+import TraceReview from '../components/TraceReview';
 import ToolInstaller from '../components/ToolInstaller';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, hasDesktop, mediaUrl } from '../api';
@@ -10,9 +12,9 @@ import { resamplePath, usablePoint } from '../../shared/pathData';
 import { byNatural } from '../../shared/models';
 
 const STEPS = [
-  { id: 'source', label: 'Source' },
-  { id: 'process', label: 'Download & detect' },
-  { id: 'track', label: 'Calibrate & track' },
+  { id: 'source', label: 'Video' },
+  { id: 'process', label: 'Detection' },
+  { id: 'track', label: 'Field & teams' },
   { id: 'review', label: 'Review & import' },
 ];
 
@@ -121,16 +123,16 @@ function TbaVideoFinder({ defaultEvent, onPick }) {
   );
 }
 
-function Stepper({ step, reach, onGo }) {
+function Stepper({ step, reach, onGo, busy }) {
   const idx = STEPS.findIndex((s) => s.id === step);
   return (
     <div className="stepper">
       {STEPS.map((s, i) => (
         <React.Fragment key={s.id}>
-          <div className={`step ${i === idx ? 'current' : i < idx ? 'done' : ''} ${i <= reach ? 'clickable' : ''}`} onClick={() => i <= reach && onGo(s.id)}>
+          <button disabled={busy || i > reach} aria-current={i === idx ? 'step' : undefined} className={`step ${i === idx ? 'current' : i < idx ? 'done' : ''} ${i <= reach ? 'clickable' : ''}`} onClick={() => i <= reach && onGo(s.id)}>
             <span className="bubble">{i < idx ? <Icon name="check" size={14} /> : i + 1}</span>
             <span>{s.label}</span>
-          </div>
+          </button>
           {i < STEPS.length - 1 && <div className={`step-line ${i < idx ? 'done' : ''}`} />}
         </React.Fragment>
       ))}
@@ -191,6 +193,7 @@ export default function Trace() {
 
   // results
   const [result, setResult] = useState(null);
+  const [jump, setJump] = useState(null);
   const [filter, setFilter] = useState('both');
   const [viewMode, setViewMode] = useState('paths');
   const [full, setFull] = useState(false);
@@ -209,6 +212,7 @@ export default function Trace() {
     if (!traceSeed) return;
     seedRef.current = traceSeed;
     setRun(null);
+    setResult(null);
     setStep('source');
     setSrcType('url');
     setUrl(traceSeed.url);
@@ -261,6 +265,10 @@ export default function Trace() {
   const openRun = useCallback(
     (r) => {
       setRun(r);
+      setJump(null);
+      setFull(false);
+      setViewMode('paths');
+      setFilter('both');
       setResult(null);
       setImported(false);
       setManual(null);
@@ -366,6 +374,7 @@ export default function Trace() {
     const ok = await runJob('detect', () => api.ai.detect(run.id));
     if (ok) {
       const fresh = await reloadRun(run.id);
+      setResult(null);
       setCoverBust(Date.now());
       store.toast('Detection finished', 'success');
       setStep('track');
@@ -379,7 +388,7 @@ export default function Trace() {
     const ok = await confirmDialog({ title: 'Delete this analysis?', message: 'The downloaded video and detections for this analysis are removed from disk. Paths already imported into the competition are kept.', confirmLabel: 'Delete', danger: true });
     if (!ok) return;
     await api.ai.remove(r.id);
-    if (run?.id === r.id) { setRun(null); setStep('source'); }
+    if (run?.id === r.id) { setResult(null); setRun(null); setStep('source'); }
     refreshRuns();
   };
 
@@ -394,11 +403,13 @@ export default function Trace() {
     setSlots((redOnLeft ? [...red, ...blue] : [...blue, ...red]).map(String));
     setAutoTeams({ busy: false, value: 0, detail: '', error: '', result: null });
   };
-  const canTrack = slotErrors.every((e) => !e) && showing > 0 && !tracking && foreign.length === 0;
+  const duplicates = new Set(teamList.filter(t => t && t !== 'no_show')).size < showing;
+  const busy = creating || tracking || detectingStart || autoTeams.busy || Object.values(jobs).some(j => j.busy);
+  const canTrack = !duplicates && !busy && slotErrors.every(e => !e) && showing > 0 && !foreign.length;
 
-  // Match start when the field is blank: robots starting to move, else the overlay clock, else the first full frame.
-  const ensureStart = async () => {
-    if (Number(matchStart) > 0) return Number(matchStart);
+  // Cross-check motion against the clock when the start time is blank.
+  const ensureStart = async (force = false) => {
+    if (!force && Number(matchStart) > 0) return Number(matchStart);
     setDetectingStart(true);
     try {
       const d = await api.ai.detectStart(run.id, { calibration: corners });
@@ -426,12 +437,14 @@ export default function Trace() {
       await api.ai.update(run.id, { calibration: corners, teams: teamList, redOnLeft, matchStart: start, teleopStart: 0, matchNumber: matchLabel });
       store.updateSettings({ fieldCalibration: corners, redOnLeft });
       if (!res.ok && res.needsManualStart) {
+        setStep('track');
         setManual({ left: Array(res.leftShows).fill(''), right: Array(res.rightShows).fill(''), message: res.message });
         return;
       }
       setManual(null);
+      setJump(null);
       setResult(res);
-      setHidden(new Set());
+      setHidden(new Set(res.robots.filter(r => !r.history.length).map(r => `ai:${run.id}:${r.team}`)));
       setImported(false);
       setStep('review');
       refreshRuns();
@@ -445,6 +458,10 @@ export default function Trace() {
 
   const submitManual = () => {
     const toNums = (a) => a.map((v) => parseFloat(v));
+    if ([...manual.left, ...manual.right].some(v => !Number.isFinite(parseFloat(v)) || Number(v) < 0 || Number(v) > 1)) {
+      setTrackError('Enter a position between 0 and 1 for each robot.');
+      return;
+    }
     track({ left: toNums(manual.left), right: toNums(manual.right) });
   };
 
@@ -454,6 +471,16 @@ export default function Trace() {
   );
   // The tracker already emits one sample per video frame; replay uses them as-is so motion is smooth.
   const replayRuns = useMemo(() => resampled.map((r, i) => ({ ...r, samples: result.robots[i].history })), [resampled, result]);
+  const quality = useMemo(() => replayRuns.map(({ samples }) => {
+    let kept = 0, observed = 0;
+    for (const point of samples) {
+      if (!usablePoint(point)) continue;
+      kept++;
+      if (!point.est) observed++;
+    }
+    return { kept, observed, total: samples.length };
+  }), [replayRuns]);
+  const visibleCount = resampled.filter((r, i) => !hidden.has(r.id) && quality[i].kept > 1).length;
   const colors = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.color])), [resampled]);
   const labels = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.teamNumber])), [resampled]);
 
@@ -535,7 +562,7 @@ export default function Trace() {
   // ---- render ------------------------------------------------------------
 
   const sourcePanel = (
-    <Card title="New analysis" subtitle="Where should the match footage come from?">
+    <Card title="Start an analysis" subtitle="Choose a source with a clear view of the field.">
       <div className="stack">
         <Segmented value={srcType} onChange={setSrcType} options={[{ value: 'url', label: 'Video link' }, { value: 'file', label: 'Video file' }, { value: 'detections', label: 'Existing detections' }]} />
         {srcType === 'url' && (
@@ -571,7 +598,7 @@ export default function Trace() {
             </Field>
           </>
         )}
-        <Field label="Match number" hint="Used to label the imported paths and pre-fill the alliances from the schedule.">
+        <Field label="Match number" hint="Optional. Used to label imported paths.">
           <input className="input" list="trace-matches" value={matchLabel} onChange={(e) => setMatchLabel(e.target.value)} placeholder="e.g. 12" />
           <datalist id="trace-matches">{matchNumbers.map((m) => <option key={m} value={m} />)}</datalist>
         </Field>
@@ -585,7 +612,9 @@ export default function Trace() {
 
   const processPanel = run && (
     <div className="col">
-      <Card title="AI environment" subtitle="One-time setup for the Roboflow detector">
+      {tools?.env.ready && tools.roboflowKey && !setup.busy && (run.sourceType !== 'url' || tools.ytdlp)
+        ? <div className="row muted"><Icon name="check" size={15}/> Detector ready <Button size="sm" variant="ghost" onClick={() => store.go('settings', 'trace')}>Detection settings</Button></div>
+        : <Card title="AI environment" subtitle="One-time setup for the Roboflow detector">
         {tools && (!tools.python?.ok || !tools.env?.ready || (run.sourceType === 'url' && !tools.ytdlp)) && <div style={{ marginBottom: 10 }}><ToolInstaller missing onDone={refreshTools} label="Install everything needed" /></div>}
         <ToolRow ok={tools?.python?.ok} title="Python 3.9 – 3.12" detail={tools?.python?.ok ? `${tools.python.version} · ${tools.python.path}` : tools?.python?.message || 'Checking…'} />
         <ToolRow
@@ -594,7 +623,7 @@ export default function Trace() {
           detail={tools?.env?.ready ? 'inference, supervision, OpenCV installed' : 'Installs into a private environment inside Packout’s data folder (a few hundred MB).'}
           action={<Button size="sm" variant="primary" loading={setup.busy} disabled={!tools?.python?.ok} onClick={doSetup}>Install</Button>}
         />
-        <ToolRow ok={tools?.roboflowKey} title="Roboflow API key" detail={tools?.roboflowKey ? 'Saved in Settings' : 'Required to run the robot detection model.'} action={<Button size="sm" onClick={() => store.go('settings')}>Add key</Button>} />
+        <ToolRow ok={tools?.roboflowKey} title="Roboflow API key" detail={tools?.roboflowKey ? 'Saved in Settings' : 'Required to run the robot detection model.'} action={<Button size="sm" onClick={() => store.go('settings', 'trace')}>Add key</Button>} />
         {run.sourceType === 'url' && <ToolRow ok={Boolean(tools?.ytdlp)} title="yt-dlp" detail={tools?.ytdlp || 'Installed by “Install everything needed” above'} action={<Button size="sm" onClick={refreshTools}>Re-check</Button>} />}
         {(setup.busy || setup.log.length > 0 || setup.error) && (
           <div className="stack" style={{ marginTop: 12 }}>
@@ -604,20 +633,20 @@ export default function Trace() {
             {setup.busy && <Button size="sm" onClick={cancel}>Cancel</Button>}
           </div>
         )}
-      </Card>
+      </Card>}
 
       {run.sourceType === 'url' && (
-        <Card title="1 · Download video" subtitle="720p, same settings as the scouting-ai downloader">
+        <Card title="Download video" subtitle="720p match footage">
           <div className="stack">
             {run.videoExists ? (
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <span className="tool-state ok"><Icon name="check" size={15} /> Downloaded</span>
-                <Button size="sm" variant="ghost" loading={dl.busy} onClick={doDownload}>Download again</Button>
+                <Button size="sm" variant="ghost" loading={dl.busy} disabled={busy} onClick={doDownload}>Download again</Button>
               </div>
             ) : (
               <>
                 <code style={{ wordBreak: 'break-all' }}>{run.source}</code>
-                {dl.busy ? <Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /> : <div><Button variant="primary" icon="download" onClick={doDownload}>Download video</Button></div>}
+                {dl.busy ? <Progress value={dl.value} indeterminate={!dl.value} label="Downloading" /> : <div><Button variant="primary" icon="download" disabled={busy} onClick={doDownload}>Download video</Button></div>}
               </>
             )}
             {dl.busy && <Button size="sm" onClick={cancel}>Cancel</Button>}
@@ -626,29 +655,29 @@ export default function Trace() {
         </Card>
       )}
 
-      <Card title={`${run.sourceType === 'url' ? '2' : '1'} · Detect robots`} subtitle="Runs your Roboflow model on every frame — this can take a while on long videos">
+      <Card title="Detect robots" subtitle="Find robot positions and read bumper numbers.">
         <div className="stack">
           {run.hasDetections && !det.busy ? (
             <div className="row" style={{ justifyContent: 'space-between' }}>
               <span className="tool-state ok"><Icon name="check" size={15} /> Detections ready ({(run.detectionsBytes / 1048576).toFixed(1)} MB)</span>
               <div className="row">
-                {run.videoExists && <Button size="sm" variant="ghost" onClick={doDetect} disabled={!tools?.env?.ready || !tools?.roboflowKey}>Re-run</Button>}
+                {run.videoExists && <Button size="sm" variant="ghost" onClick={doDetect} disabled={busy || !tools?.env?.ready || !tools?.roboflowKey}>Re-run</Button>}
                 <Button size="sm" variant="primary" icon="arrowRight" onClick={() => setStep('track')}>Continue</Button>
               </div>
             </div>
           ) : det.busy ? (
             <>
-              <Progress value={det.value} indeterminate={!det.value} label="Detecting robots" detail={det.detail} />
+              <Progress value={det.value} indeterminate={!det.value} label={det.detail.includes('bumper') ? 'Reading bumpers' : 'Detecting robots'} detail={det.detail} />
               <Button size="sm" onClick={cancel}>Cancel</Button>
             </>
           ) : (
             <div>
-              <Button variant="primary" icon="cpu" onClick={doDetect} disabled={!run.videoExists || !tools?.env?.ready || !tools?.roboflowKey}>Run detection</Button>
+              <Button variant="primary" icon="cpu" onClick={doDetect} disabled={busy || !run.videoExists || !tools?.env?.ready || !tools?.roboflowKey}>Run detection</Button>
               {!run.videoExists && <span className="muted" style={{ marginLeft: 12 }}>Download the video first.</span>}
               {run.videoExists && needsEnv && <span className="muted" style={{ marginLeft: 12 }}>Install the detector packages above first.</span>}
             </div>
           )}
-          {(det.log.length > 0 || det.busy) && <LogBox lines={det.log} height={120} />}
+          {(det.log.length > 0 || det.busy) && <details><summary>Processing log</summary><LogBox lines={det.log} height={120} /></details>}
           {det.error && <div className="notice error" style={{ whiteSpace: 'pre-wrap' }}>{det.error}</div>}
         </div>
       </Card>
@@ -741,7 +770,7 @@ export default function Trace() {
             <div className="row">
               <input className="input" type="number" min="0" step="0.1" value={matchStart} onChange={(e) => { setMatchStart(e.target.value); setStartInfo(null); }} placeholder="auto" style={{ maxWidth: 160 }} />
               {detectingStart && <Spinner />}
-              {!detectingStart && run.hasDetections && <Button size="sm" variant="ghost" icon="rotate" onClick={() => { setMatchStart(''); setStartInfo(null); setTimeout(ensureStart, 0); }}>Detect again</Button>}
+              {!detectingStart && run.hasDetections && <Button size="sm" variant="ghost" icon="rotate" onClick={() => { setMatchStart(''); setStartInfo(null); ensureStart(true); }}>Detect again</Button>}
             </div>
           </Field>
         </Card>
@@ -749,7 +778,7 @@ export default function Trace() {
       <div className="col">
         <Card
           title="Alliances"
-          actions={<Button size="sm" icon="sparkles" loading={autoTeams.busy} disabled={!run.hasDetections || !run.videoExists || !tools?.env?.ready} onClick={fillTeams} title={!run.videoExists ? 'Needs the match video' : 'Read the teams from the score overlay and bumpers'}>Fill in from video</Button>}
+          actions={<Button size="sm" icon="sparkles" loading={autoTeams.busy} disabled={busy || !run.hasDetections || !run.videoExists || !tools?.env?.ready} onClick={fillTeams} title={!run.videoExists ? 'Needs the match video' : 'Read the teams from the score overlay and bumpers'}>Fill in from video</Button>}
         >
           <div className="stack">
             {foreign.length > 0 && (
@@ -759,13 +788,15 @@ export default function Trace() {
               </div>
             )}
             {autoTeams.busy && <Progress value={autoTeams.value} indeterminate={!autoTeams.value} label="Identifying teams" detail={autoTeams.detail} />}
+            {duplicates && <div className="notice error">Each team can occupy only one slot. Correct the repeated number before tracking.</div>}
+            {auto?.missingSlot != null && <div className="notice warn">Only five distinct robots were visible together. Check {auto.missingSlot < 3 ? 'left' : 'right'} slot 3 before tracking.</div>}
             {autoTeams.error && <div className="notice warn">{autoTeams.error}</div>}
             {auto && (
               <div className={`notice ${auto.sure.every(Boolean) ? 'ok' : ''}`}>
                 {auto.match ? <strong>{auto.match.label}. </strong> : null}
                 Teams {SOURCE_TEXT[auto.source] || ''}; {auto.sideFromColour ? `${auto.redOnLeft ? 'red' : 'blue'} is on the left (from bumper colours)` : 'check which alliance is on the left'}.{' '}
                 {auto.sure.every(Boolean)
-                  ? 'Every robot was matched by its bumper number.'
+                  ? 'All slots assigned. Some teams may be inferred by elimination.'
                   : `${auto.sure.filter((x) => !x).length} robot${auto.sure.filter((x) => !x).length === 1 ? '' : 's'} could not be read clearly — compare the photos with the numbers and use the arrows to swap.`}
               </div>
             )}
@@ -774,7 +805,7 @@ export default function Trace() {
                 {auto.sharperError === 'signin'
                   ? 'YouTube asked to sign in, so the sharper 1080p copy could not be fetched and bumpers were read from the blurrier video. Choose your browser under YouTube sign-in in '
                   : 'The sharper 1080p copy could not be fetched, so bumpers were read from the blurrier video and fewer numbers were readable. Check your connection, or set YouTube sign-in in '}
-                <button type="button" className="link-btn" onClick={() => store.go('settings')}>Settings</button>, then fill in again.
+                <button type="button" className="link-btn" onClick={() => store.go('settings', 'trace')}>Settings</button>, then fill in again.
               </div>
             )}
             {auto && (auto.duplicates || []).length > 0 && (
@@ -796,18 +827,18 @@ export default function Trace() {
             <div className="stack">
               <div className="notice warn">{manual.message}</div>
               {['left', 'right'].map((side) => (
-                <Field key={side} label={`${side === 'left' ? 'Left' : 'Right'} side — Y positions, 0 = far wall, 1 = near wall`}>
-                  <div className="row">{manual[side].map((v, i) => <input key={i} className="input" type="number" step="0.05" min="0" max="1" value={v} onChange={(e) => setManual((m) => ({ ...m, [side]: m[side].map((x, j) => (j === i ? e.target.value : x)) }))} />)}</div>
+                <Field key={side} label={`${side === 'left' ? 'Left' : 'Right'} side · 0 at the far wall, 1 at the near wall`}>
+                  <div className="row">{manual[side].map((v, i) => <input key={i} className="input" type="number" aria-label={side + ' position ' + (i + 1)} placeholder={i === 0 ? 'Far' : i === manual[side].length - 1 ? 'Near' : 'Middle'} step="0.05" min="0" max="1" value={v} onChange={(e) => setManual((m) => ({ ...m, [side]: m[side].map((x, j) => (j === i ? e.target.value : x)) }))} />)}</div>
                 </Field>
               ))}
-              <div className="row" style={{ justifyContent: 'flex-end' }}><Button variant="primary" onClick={submitManual} loading={tracking}>Track with these starts</Button></div>
+              <div className="row" style={{ justifyContent: 'flex-end' }}><Button variant="ghost" disabled={busy} onClick={() => { setManual(null); setTrackError(''); }}>Cancel</Button><Button variant="primary" disabled={!canTrack} onClick={submitManual} loading={tracking}>Track with these starts</Button></div>
             </div>
           </Card>
         )}
         {!calibTouched && <div className="notice warn">The field outline is still at its default position. Drag the four yellow dots onto this video’s field corners first — tracking quality depends on it.</div>}
         {trackError && <div className="notice error">{trackError}</div>}
         {tracking && trackProgress && <Progress value={trackProgress.value} indeterminate={!trackProgress.value} label="Checking bumper numbers" detail={trackProgress.detail} />}
-        <Button variant="primary" icon="route" loading={tracking} disabled={!canTrack} onClick={() => track()}>Track robots</Button>
+        {!manual && <Button variant="primary" icon="route" loading={tracking} disabled={!canTrack} onClick={() => track()}>Track robots</Button>}
       </div>
     </div>
   );
@@ -823,19 +854,28 @@ export default function Trace() {
           </div>
         }>
         {viewMode === 'replay'
-          ? <PathReplay runs={replayRuns.filter((r) => !hidden.has(r.id))} colors={colors} labels={labels} filter={filter} videoSrc={run.videoExists ? mediaUrl(run.videoPath) : null} busy={tracking} calibration={corners} redOnLeft={redOnLeft} onMarkStart={(t) => { const v = Math.round(t * 10) / 10; setMatchStart(String(v)); track(null, v); }} />
+          ? <PathReplay jump={jump} runs={replayRuns.filter((r) => !hidden.has(r.id))} colors={colors} labels={labels} filter={filter} videoSrc={run.videoExists ? mediaUrl(run.videoPath) : null} busy={tracking} calibration={corners} redOnLeft={redOnLeft} onMarkStart={(t) => { const v = Math.round(t * 10) / 10; setMatchStart(String(v)); track(null, v); }} />
           : <FieldView runs={resampled.filter((r) => !hidden.has(r.id))} colors={colors} labels={labels} filter={filter} mode={viewMode} />}
         {viewMode !== 'replay' && <FieldLegend mode={viewMode} />}
         {viewMode === 'heat' && hidden.size < resampled.length && <p className="muted" style={{ marginTop: 6 }}>Combined time spent by {resampled.length - hidden.size} selected robot{resampled.length - hidden.size === 1 ? '' : 's'}. Toggle robots on the right to compare.</p>}
       </Card>
       <div className="col">
+        {result.missingSlot != null && <div className="notice warn">Only five robots were distinct at the start. Check assignments in replay before importing.
+          <Button size="sm" disabled={busy} onClick={() => {
+            setManual({ left: Array(3).fill(''), right: Array(3).fill(''), message: 'Enter all six starting positions, in the same order as the team numbers.' });
+            setStep('track');
+          }}>Enter all six starts</Button></div>}
         <Card title="Track quality" subtitle="Select a robot to include or hide its path.">
           <div className="list">
             {resampled.map((r, i) => {
-              const history = result.robots[i].history;
-              const kept = history.filter(usablePoint);
-              const observed = kept.filter((h) => !h.est).length;
-              const percent = (n) => 100 * n / Math.max(1, history.length);
+              const { kept, observed, total } = quality[i];
+              if (!total) return (
+                <div key={r.id} className="quality-row">
+                  <strong>Team {r.teamNumber}</strong>
+                  <small>No path available. Excluded from imports and CSVs.</small>
+                </div>
+              );
+              const percent = (n) => 100 * n / total;
               const off = hidden.has(r.id);
               const reads = result.verify?.checks?.[r.teamNumber] || 0;
               return (
@@ -849,8 +889,8 @@ export default function Trace() {
                     <Badge tone={reads < 2 ? 'warn' : 'neutral'}>{reads < 2 ? 'Check ID' : reads + ' reads'}</Badge>
                     <Icon name={off ? 'plus' : 'check'} size={16} />
                   </span>
-                  <span className="quality-track"><i style={{width: percent(observed) + '%'}} /><i style={{width: percent(kept.length - observed) + '%'}} /></span>
-                  <small>{off ? 'Hidden' : Math.round(percent(observed)) + '% observed'} · {Math.round(percent(kept.length - observed))}% estimated · {Math.round(percent(history.length - kept.length))}% excluded</small>
+                  <span className="quality-track"><i style={{width: percent(observed) + '%'}} /><i style={{width: percent(kept - observed) + '%'}} /></span>
+                  <small>{off ? 'Hidden' : Math.round(percent(observed)) + '% observed'} · {Math.round(percent(kept - observed))}% estimated · {Math.round(percent(total - kept))}% excluded</small>
                 </button>
               );
             })}
@@ -860,7 +900,18 @@ export default function Trace() {
           {result.verifyError && <div className="notice warn" style={{ marginTop: 10 }}>Bumper check didn’t run, so labels may swap after robots pass close or leave the view: {result.verifyError}</div>}
           {resampled.some((r) => r.raw < 60) && <div className="notice warn" style={{ marginTop: 10 }}>One or more robots have very little data. Check the calibration and the team order, then track again.</div>}
         </Card>
-        <Card title="Import">
+        <TraceReview result={result} onSeek={(time, teams) => {
+          setFull(false);
+          setFilter('both');
+          setViewMode('replay');
+          setJump({ time: Math.max(0, time - 2) });
+          setHidden(prev => {
+            const next = new Set(prev);
+            for (const r of replayRuns) if (teams.includes(String(r.teamNumber))) next.delete(r.id);
+            return next;
+          });
+        }}/>
+        <Card title="Import" subtitle={visibleCount + ' of ' + resampled.length + ' paths selected for import and CSV export'}>
           <div className="stack">
             <Field label="Match number">
               <input className="input" list="trace-matches" value={matchLabel} onChange={(e) => { setMatchLabel(e.target.value); setImported(false); }} placeholder="e.g. 12" />
@@ -874,8 +925,8 @@ export default function Trace() {
               <div className="notice ok">Imported into {comp.name}. Open <button type="button" className="link-btn" onClick={() => store.go('film')}>Film Review</button> or a team’s profile to see it.</div>
             ) : null}
             <div className="row" style={{ flexWrap: 'wrap' }}>
-              <Button variant="primary" icon="check" onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
-              <Button icon="file" onClick={exportCsvs}>Export visible CSVs…</Button>
+              <Button variant="primary" icon="check" disabled={!visibleCount || busy} onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
+              <Button icon="file" disabled={!visibleCount || busy} onClick={exportCsvs}>Export visible CSVs…</Button>
               <Button variant="ghost" icon="arrowLeft" onClick={() => setStep('track')}>Adjust</Button>
             </div>
           </div>
@@ -887,50 +938,31 @@ export default function Trace() {
   return (
     <div className="page">
       <div className="page-inner">
-        <PageHeader
-          subtitle="Turn match video into robot paths"
+        {run && <PageHeader
+          subtitle={run.label}
           actions={
             <>
               {runs.length > 0 && (
-                <select className="select" value={run?.id || ''} onChange={(e) => { const r = runs.find((x) => x.id === e.target.value); if (r) openRun(r); }} style={{ maxWidth: 280 }} aria-label="Open an analysis">
+                <select className="select" disabled={busy} value={run?.id || ''} onChange={(e) => { const r = runs.find((x) => x.id === e.target.value); if (r) openRun(r); }} style={{ maxWidth: 280 }} aria-label="Open an analysis">
                   <option value="" disabled>Open an analysis…</option>
                   {runs.map((r) => <option key={r.id} value={r.id}>{(r.label || r.id) + ' · ' + when(r.createdAt) + (r.tracked ? ' · tracked' : r.hasDetections ? ' · detected' : '')}</option>)}
                 </select>
               )}
-              {run && <Button variant="ghost" icon="trash" onClick={() => removeRun(run)} title="Delete this analysis">Delete</Button>}
-              <Button icon="plus" onClick={() => { setRun(null); setStep('source'); setResult(null); setUrl(''); setFilePath(''); setDetJson(''); setDetCover(''); setMatchLabel(''); }}>New analysis</Button>
+              {run && <Button variant="ghost" disabled={busy} icon="trash" onClick={() => removeRun(run)} title="Delete this analysis">Delete</Button>}
+              <Button disabled={busy} icon="plus" onClick={() => { setRun(null); setStep('source'); setResult(null); setUrl(''); setFilePath(''); setDetJson(''); setDetCover(''); setMatchLabel(''); }}>New analysis</Button>
             </>
           }
-        />
-        <div>
-          <div>
-            <Stepper step={step} reach={reach} onGo={setStep} />
-            {step === 'source' && sourcePanel}
-            {step === 'process' && (processPanel || sourcePanel)}
-            {step === 'track' && (trackPanel || sourcePanel)}
-            {step === 'review' && (reviewPanel || sourcePanel)}
-            {!run && runs.length > 0 && (
-              <Card title="Recent analyses" style={{ marginTop: 16 }}>
-                <div className="run-grid">
-                  {runs.map((r) => (
-                    <div key={r.id} className="run-row" onClick={() => openRun(r)} role="button" tabIndex={0}>
-                      <span style={{ minWidth: 0 }}>
-                        <strong style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.label || r.id}</strong>
-                        <small className="muted">{when(r.createdAt)}</small>
-                        <span className="pill-row" style={{ marginTop: 4 }}>
-                          {r.videoExists && <Badge>video</Badge>}
-                          {r.hasDetections && <Badge tone="accent">detected</Badge>}
-                          {r.tracked && <Badge tone="ok">tracked</Badge>}
-                        </span>
-                      </span>
-                      <button type="button" className="icon-btn" title="Delete" onClick={(e) => { e.stopPropagation(); removeRun(r); }}><Icon name="trash" size={15} /></button>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            )}
+        />}
+        <Stepper step={step} reach={reach} onGo={setStep} busy={busy} />
+        {step === 'source' && (
+          <div className={runs.length ? 'trace-start' : 'trace-start solo'}>
+            {sourcePanel}
+            {runs.length > 0 && <TraceLibrary runs={runs} openRun={openRun} removeRun={removeRun} when={when}/>}
           </div>
-        </div>
+        )}
+        {step === 'process' && processPanel}
+        {step === 'track' && trackPanel}
+        {step === 'review' && reviewPanel}
       </div>
     </div>
   );

@@ -184,7 +184,7 @@ export default function Sync() {
                 <Field label="Event key" hint="e.g. 2026pncmp — find it in the event URL on The Blue Alliance.">
                   <input className="input" value={eventKey} onChange={(e) => setEventKey(e.target.value)} placeholder="2026pncmp" spellCheck={false} />
                 </Field>
-                {!settings.tbaApiKey && <div className="notice warn">Add a Blue Alliance API key in <button type="button" className="link-btn" onClick={() => store.go('settings')}>Settings</button> to fetch schedules.</div>}
+                {!settings.tbaApiKey && <div className="notice warn">Add a Blue Alliance API key in <button type="button" className="link-btn" onClick={() => store.go('settings', 'event')}>Settings</button> to fetch schedules.</div>}
                 <div className="row" style={{ flexWrap: 'wrap' }}>
                   <Button variant="primary" icon="download" onClick={fetchSchedule} loading={busy === 'schedule'} disabled={!eventKey.trim() || !settings.tbaApiKey}>Fetch from Blue Alliance</Button>
                   <Button onClick={useBundled}>Use bundled schedule</Button>

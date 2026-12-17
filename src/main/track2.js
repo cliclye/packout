@@ -87,7 +87,7 @@ class Track {
     this.lastSeen = start.time;
     this.missed = 0;
     this.log = []; // per frame: filtered + predicted state for the smoother
-    this.snapshot(start.time, true, null);
+    this.snapshot(start.time, true, null, start);
   }
 
   predictTo(time) {
@@ -166,13 +166,15 @@ class Track {
     this.missed = 0;
   }
 
-  snapshot(time, measured, pred) {
-    this.log.push({
-      time,
-      measured,
-      f: { pu: this.u.p, vu: this.u.v, a: [this.u.P00, this.u.P01, this.u.P11], pv: this.v.p, vv: this.v.v, b: [this.v.P00, this.v.P01, this.v.P11] },
-      pred,
-    });
+  state() {
+    return {
+      pu: this.u.p, vu: this.u.v, a: [this.u.P00, this.u.P01, this.u.P11],
+      pv: this.v.p, vv: this.v.v, b: [this.v.P00, this.v.P01, this.v.P11],
+    };
+  }
+
+  snapshot(time, measured, pred, box) {
+    this.log.push({ time, measured, box, f: this.state(), pred });
   }
 }
 
@@ -267,10 +269,7 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
 
     // The predicted state is recorded (for smoothing) before the measurement update.
     for (const tr of tracks) tr.predictTo(time);
-    const preds = tracks.map((tr) => ({
-      pu: tr.u.p, vu: tr.u.v, a: [tr.u.P00, tr.u.P01, tr.u.P11],
-      pv: tr.v.p, vv: tr.v.v, b: [tr.v.P00, tr.v.P01, tr.v.P11],
-    }));
+    const preds = tracks.map(tr => tr.state());
 
     // A coasting track has a broad gate. Include the uncertainty penalty
     // from the Gaussian likelihood so it cannot cheaply steal a visible robot.
@@ -297,9 +296,10 @@ function runPass(frames, starts, teams, startIndex, cfg, onProgress) {
     tracks.forEach((tr, k) => {
       if (asg[k] >= 0) tr.update(dets[asg[k]]);
       else tr.missed++;
-      tr.snapshot(time, asg[k] >= 0, preds[k]);
+      tr.snapshot(time, asg[k] >= 0, preds[k], dets[asg[k]]);
     });
   }
+  repairOcclusions(tracks, cfg);
   return { tracks };
 }
 
@@ -409,6 +409,102 @@ function sampleUniform(log, frameTime, startIndex, autoFrames, redOnLeft, lostAf
   // The very first sample is always flagged auto, like the original tracker.
   if (out.length) out[0].isAuto = true;
   return out;
+}
+
+// At a close pass or simultaneous occlusion, compare stable appearances from
+// either side of the encounter. A one-frame match can be noisy; require a
+// clear improvement in both directions before joining a different track.
+function repairOcclusions(tracks, cfg) {
+  const n = tracks.length,
+    L = tracks[0].log.length;
+  if (n < 2 || L < 24 || !tracks.some((t) => t.signature)) return;
+  // Distance in field widths, plus the distance the robot could have
+  // travelled between the two dependable observations.
+  const edge = 0.055;
+  const lookup = (log, i, step) => {
+    let origin = log[i].time;
+    let sum,
+      sq,
+      k = 0,
+      pos;
+    for (let j = i + step; j >= 0 && j < L && Math.abs(log[j].time - origin) < 2.2; j += step) {
+      let p = log[j].box;
+      if (!p?.f || p.conf < 0.68) continue;
+      if (sum && sum.length !== p.f.length) return null;
+      if (!sum) {
+        sum = p.f.map(() => 0);
+        sq = sum.slice();
+        pos = p;
+      }
+      for (let b = 0; b < sum.length; b++) {
+        sum[b] += p.f[b];
+        sq[b] += p.f[b] * p.f[b];
+      }
+      if (++k >= 20) break;
+    }
+    if (k < 6) return null;
+    const avg = sum.map((v) => v / k),
+      noise = sq.map((v, l) => Math.max(0, v / k - avg[l] ** 2));
+    return { avg, noise, pos };
+  };
+  function metric(a, b) {
+    if (!a || !b) return 1e4;
+    if (a.avg.length !== b.avg.length) return 1e4;
+    let cost = 0;
+    for (let i = 0; i < a.avg.length; i++) {
+      let d = a.avg[i] - b.avg[i];
+      cost += (d * d) / (0.001 + a.noise[i] + b.noise[i]);
+    }
+    return cost;
+  }
+  const touched = new Set();
+  const logs = tracks.map((t) => t.log);
+  const last = new Array(n).fill(-100);
+  for (let i = 8; i < L - 8; i++) {
+    let pending = false;
+    for (let k = 0; k < n; k++) {
+      const l = logs[k];
+      if (l[i].measured && !l[i - 1].measured && !l[i - 2].measured && !l[i - 3].measured) pending = true;
+    }
+    if (!pending) continue;
+    const before = logs.map((l) => lookup(l, i, -1)),
+      after = logs.map((l) => lookup(l, i, 1));
+    const cost = before.map((p, j) =>
+      after.map((q, k) => {
+        if (j === k) return p && q ? metric(p, q) : 0;
+        if (!p || !q || i - last[j] < 30 || i - last[k] < 30) return 1e4;
+        let dt = q.pos.time - p.pos.time;
+        if (Math.hypot(p.pos.x - q.pos.x, (p.pos.y - q.pos.y) / 2) > edge + 0.35 * dt) return 1e4;
+        return metric(p, q) + 2;
+      }),
+    );
+    if (cost.every((row, j) => row[j] <= 2)) continue;
+    const asg = hungarian(cost);
+    const moved = asg.map((k, j) => (k === j ? -1 : j)).filter((j) => j >= 0);
+    if (!moved.length || moved.some((j) => cost[j][asg[j]] > 4)) continue;
+    const cut = i;
+    // Keep the measured observations and refilter across the join.
+    const rest = moved.map((j) => logs[asg[j]].slice(cut));
+    for (let m = 0; m < moved.length; m++) {
+      const j = moved[m];
+      logs[j].length = cut;
+      for (const item of rest[m]) logs[j].push(item);
+      touched.add(j);
+      last[j] = i;
+    }
+  }
+  for (const j of touched) {
+    const tr = tracks[j],
+      old = logs[j];
+    const t = new Track(tr.team, old[0].box, cfg);
+    for (let i = 1; i < L; i++) {
+      t.predictTo(old[i].time);
+      const pr = t.state();
+      if (old[i].box) t.update(old[i].box);
+      t.snapshot(old[i].time, !!old[i].box, pr, old[i].box);
+    }
+    tracks[j] = t;
+  }
 }
 
 module.exports = { trackOffline, DEFAULTS };

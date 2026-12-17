@@ -189,8 +189,8 @@ export const store = {
   },
 
   // -- navigation / selection
-  go(page) {
-    setState({ page });
+  go(page, settingsTab = 'general') {
+    setState({ page, settingsTab });
   },
   setTraceSeed(seed) {
     setState({ traceSeed: seed });

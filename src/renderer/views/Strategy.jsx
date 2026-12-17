@@ -75,7 +75,7 @@ function NexusCard({ hasKey, nexus, nm, ours, now }) {
   if (!hasKey) {
     return (
       <Card title="Queue & field position" subtitle="Powered by FRC Nexus">
-        <div className="notice">Add a free Nexus API key in <button type="button" className="link-btn" onClick={() => store.go('settings')}>Settings</button> to see when to queue and whether you’re Red 1, 2, 3 or Blue 1, 2, 3.</div>
+        <div className="notice">Add a free Nexus API key in <button type="button" className="link-btn" onClick={() => store.go('settings', 'event')}>Settings</button> to see when to queue and whether you’re Red 1, 2, 3 or Blue 1, 2, 3.</div>
       </Card>
     );
   }

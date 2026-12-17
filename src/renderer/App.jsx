@@ -27,7 +27,7 @@ const paged = (C) =>
 
 const groups = [
   ['Overview', [['dashboard', 'Overview', 'dashboard', Home]]],
-  ['Competition', [
+  ['Event', [
     ['event', 'Event live', 'pulse', Event],
     ['strategy', 'Game plan', 'crosshair', Strategy],
     ['picklist', 'Picklist', 'picklist', Picklist],
@@ -39,10 +39,8 @@ const groups = [
     ['compare', 'Compare', 'sliders', paged(Compare)],
     ['analysis', 'Charts', 'chart', Analysis],
   ]],
-  ['Media', [
-    ['film', 'Film review', 'film', Film],
-    ['trace', 'AI Trace', 'route', Trace],
-  ]],
+  ['AI Trace', [['trace', 'AI Trace', 'route', Trace]]],
+  ['Film', [['film', 'Film review', 'film', Film]]],
   ['Sync', [['sync', 'Import & sync', 'sync', Sync]]],
   ['Workspace', [
     ['settings', 'Settings', 'sliders', Settings],
@@ -56,7 +54,11 @@ function Jump({ close }) {
   const teams = useSummaries();
   const items = [...pages, ...teams.map(({ teamNumber }) => ({
     label: 'Team ' + teamNumber, teamNumber, icon: 'users', id: 'teams',
-  }))].filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 9);
+  }))].filter((item) => [item.group, item.label].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const list = useRef(null);
+  useEffect(() => {
+    list.current?.children[index]?.scrollIntoView({ block: 'nearest' });
+  }, [index, query]);
   const go = (item) => {
     if (!item) return;
     if (item.teamNumber) store.setSelectedTeam(item.teamNumber);
@@ -74,9 +76,9 @@ function Jump({ close }) {
             setIndex((index + items.length + (e.key === 'ArrowDown' ? 1 : -1)) % items.length);
           }
         }} />
-      <div className="jump-results">
+      <div className="jump-results" ref={list}>
         {items.map((item, i) => <button key={item.teamNumber || item.id} className={index === i ? 'chosen' : ''} onClick={() => go(item)}>
-          <Icon name={item.icon} size={16} />{item.label}
+          <Icon name={item.icon} size={16} />{item.label}<small>{item.group || 'Teams'}</small>
         </button>)}
         {!items.length && <p className="muted pad">No matching teams or pages</p>}
       </div>
@@ -192,8 +194,8 @@ function Navigation({ entry, onNew }) {
       </div>
     </header>
     <div className="section-head">
-      <h1>{sections.length > 1 ? entry.group : entry.label}</h1>
-      {sections.length > 1 && <nav aria-label={entry.group}>
+      <h1>{entry.label}</h1>
+      {sections.length > 1 && <nav className="subnav" aria-label={entry.group}>
         {sections.map(p => <button key={p.id} aria-current={entry.id === p.id ? 'page' : undefined} onClick={() => store.go(p.id)}>{p.label}</button>)}
       </nav>}
       <span className={`save-state ${saveState}`} title="Saved locally on this computer">

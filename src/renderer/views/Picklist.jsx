@@ -75,7 +75,7 @@ function Assistant({ available, alliance, strategy1, strategy2 }) {
   if (!settings.llmApiKey) {
     return (
       <Card title="Picklist assistant">
-        <Empty icon="sparkles" title="Connect a model" body="Add an OpenAI or Anthropic API key in Settings to get pick recommendations grounded in your scouting data." action={<Button variant="primary" onClick={() => store.go('settings')}>Open Settings</Button>} />
+        <Empty icon="sparkles" title="Connect a model" body="Add an OpenAI or Anthropic API key in Settings to get pick recommendations grounded in your scouting data." action={<Button variant="primary" onClick={() => store.go('settings', 'assistant')}>Open Settings</Button>} />
       </Card>
     );
   }

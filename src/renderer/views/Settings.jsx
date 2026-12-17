@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, hasDesktop } from '../api';
 import { store, useApp } from '../store';
-import { Badge, Button, Card, Field, Icon, PageHeader, Segmented, confirmDialog } from '../components/ui';
+import { Badge, Button, Card, Field, Icon, Segmented, confirmDialog } from '../components/ui';
 import ToolInstaller from '../components/ToolInstaller';
 import { checkForUpdates, installUpdate, useUpdates } from '../lib/updates';
 
@@ -65,7 +65,7 @@ function ToolRow({ title, ok, detail }) {
 }
 
 export default function Settings() {
-  const { settings } = useApp();
+  const { settings, settingsTab = 'general' } = useApp();
   const [tools, setTools] = useState(null);
   const check = () => api.tools.status().then(setTools).catch(() => {});
   useEffect(() => { check(); }, []);
@@ -81,13 +81,31 @@ export default function Settings() {
 
   return (
     <div className="page">
-      <div className="page-inner" style={{ maxWidth: 860 }}>
-        <PageHeader title="Settings" subtitle="Appearance, API keys and tools" />
-        <div className="col">
+      <div className="page-inner" style={{ maxWidth: 1160 }}>
+        <div className="settings-layout">
+          <nav className="settings-nav" aria-label="Settings categories">
+            {[
+              ['general', 'Appearance & updates', 'sun'],
+              ['event', 'Team & event data', 'trophy'],
+              ['trace', 'AI Trace & YouTube', 'route'],
+              ['assistant', 'Picklist assistant', 'sparkles'],
+              ['tools', 'Installed tools', 'wrench'],
+            ].map(([key, label, icon]) => <button key={key} aria-current={settingsTab === key ? 'page' : undefined}
+              onClick={() => store.go('settings', key)}><Icon name={icon} size={17}/>{label}</button>)}
+          </nav>
+          <div key={settingsTab} className="col tab-body">
+            {settingsTab === 'general' && <>
           <Card title="Appearance">
             <Segmented value={settings.theme || 'system'} onChange={(theme) => store.updateSettings({ theme })} options={[{ value: 'system', label: 'Match system' }, { value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
           </Card>
-
+          <Card title="Updates" subtitle="Packout checks GitHub for new versions">
+            <UpdatesPanel />
+          </Card>
+          <Card title="Welcome tour">
+            <Button onClick={() => store.updateSettings({ onboardingDone: false })}>Show the welcome screen again</Button>
+          </Card>
+            </>}
+            {settingsTab === 'event' && <>
           <Card title="Blue Alliance" subtitle="Event lists and match schedules">
             <div className="stack">
               <SettingInput name="tbaApiKey" type="secret" label="Read API key" hint="Create one at thebluealliance.com/account → Read API keys." placeholder="TBA auth key" />
@@ -95,18 +113,14 @@ export default function Settings() {
             </div>
             <p style={{ marginTop: 8 }}><button type="button" className="link-btn" onClick={() => api.shell.openExternal('https://www.thebluealliance.com/account')}>Open thebluealliance.com/account →</button></p>
           </Card>
-
-          <Card title="Updates" subtitle="Packout checks GitHub for new versions">
-            <UpdatesPanel />
-          </Card>
-
           <Card title="FRC Nexus" subtitle="Live queuing times and your Red/Blue position on the Game Plan page">
             <div className="stack">
               <SettingInput name="nexusApiKey" type="secret" label="Nexus API key" hint="Free key from frc.nexus/api. Queue data only exists for events that run queuing through Nexus." placeholder="Nexus API key" />
             </div>
             <p style={{ marginTop: 8 }}><button type="button" className="link-btn" onClick={() => api.shell.openExternal('https://frc.nexus/api')}>Get a key at frc.nexus/api →</button></p>
           </Card>
-
+            </>}
+            {settingsTab === 'trace' && <>
           <Card title="AI path tracing" subtitle="Robot detection with Roboflow">
             <div className="stack">
               <SettingInput name="roboflowApiKey" type="secret" label="Roboflow API key" hint="Private key from roboflow.com → Settings → API Keys. Used to run the robot detection model." placeholder="Roboflow private API key" />
@@ -127,7 +141,8 @@ export default function Settings() {
               </div>
             </div>
           </Card>
-
+            </>}
+            {settingsTab === 'assistant' && <>
           <Card title="Picklist assistant" subtitle="Optional — chat about your picklist with a language model">
             <div className="stack">
               <Field label="Provider">
@@ -140,7 +155,8 @@ export default function Settings() {
               </div>
             </div>
           </Card>
-
+            </>}
+            {settingsTab === 'tools' && <>
           <Card title="Tools on this computer" actions={<Button size="sm" variant="ghost" icon="rotate" onClick={check}>Re-check</Button>}>
             {!hasDesktop ? <p className="muted">Available in the desktop app.</p> : !tools ? <p className="muted">Checking…</p> : (
               <>
@@ -155,10 +171,8 @@ export default function Settings() {
               </>
             )}
           </Card>
-
-          <Card title="Welcome tour">
-            <Button onClick={() => store.updateSettings({ onboardingDone: false })}>Show the welcome screen again</Button>
-          </Card>
+            </>}
+          </div>
         </div>
       </div>
     </div>

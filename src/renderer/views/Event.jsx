@@ -231,7 +231,7 @@ export default function Event() {
         <Card>
           <div className="stack" style={{ maxWidth: 520, margin: '0 auto', padding: '8px 0' }}>
             <Empty icon="trophy" title={!settings.tbaApiKey ? 'Add your Blue Alliance key' : 'Set this competition’s event key'} body="Live results come straight from The Blue Alliance API for the event key tied to this competition." />
-            {!settings.tbaApiKey && <Button variant="primary" onClick={() => store.go('settings')}>Open Settings</Button>}
+            {!settings.tbaApiKey && <Button variant="primary" onClick={() => store.go('settings', 'event')}>Open Settings</Button>}
             <div className="row">
               <input className="input grow" value={keyDraft} onChange={(e) => setKeyDraft(e.target.value)} placeholder="Event key, e.g. 2026pncmp" spellCheck={false} />
               <Button variant="primary" disabled={!keyDraft.trim()} onClick={() => store.updateCompetition({ eventKey: keyDraft.trim() })}>Save key</Button>

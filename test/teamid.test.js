@@ -151,6 +151,16 @@ assert.ok(start && Math.abs(start.time - 5) < 0.5, `motion start ${start && star
 // Already moving when the video starts: no motion answer.
 const moving = frames.map((f, i) => f.map((p, k) => ({ x: p.x + (k === 1 ? i / fps * 0.3 : 0), y: p.y })));
 assert.strictEqual(M.fromMotion(moving, times), null);
+// A broadcast can hide three robots during auto. Seeing four again after a
+// long gap should not turn the first motion at 14.8 s into the buzzer.
+const partial = frames.map((f, i) => times[i] > 1.7 && times[i] < 5 ? f.slice(0, 2) : f);
+assert.strictEqual(M.fromMotion(partial, times), null);
+const late = { time: 14.8, source: 'motion' };
+const countdown = M.fromClock([7, 9, 11, 13, 15, 25].map(time => ({ time, tokens: ['0:' + String(26-time).padStart(2, '0')] })));
+assert.strictEqual(M.chooseStart(late, countdown).time, 6);
+assert.strictEqual(M.chooseStart(late, { time: 6, agree: 2 }), late);
+assert.strictEqual(M.chooseStart(late, null), late);
+assert.strictEqual(M.fromClock([{ time: 10, tokens: ['0:16', '0:16'] }]), null);
 // Whole-match bumper check (resolveLabels / verifyIdentities)
 {
   const path = (team, f, lostFrom = Infinity, lostTo = -Infinity) => ({
