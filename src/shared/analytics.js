@@ -2,7 +2,10 @@
  * Team summaries + pick scoring. Ported from packoutMac/Analytics.swift so the
  * rankings match the Mac app exactly.
  */
-const { estimatedScore, shootingEfficiency, byNatural, naturalNumber } = require('./models');
+const { estimatedScore, shootingEfficiency, totalAttempts, totalMade, byNatural, naturalNumber } = require('./models');
+
+/** Matches needed before consistency (score spread) is shown; with fewer it is "not enough data". */
+const MIN_CONSISTENCY_MATCHES = 3;
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -79,10 +82,15 @@ function summarize(matches, pits, paths) {
     const climbRate = matchCount ? tm.filter((m) => m.teleOpClimb > 1).length / matchCount : 0;
     const pathCoverage = (pathTeams.get(team) || []).reduce((n, p) => n + p.samples.length, 0);
 
-    const consistency = avgScore <= 0 ? 0 : clamp(100 - (sd / Math.max(avgScore, 1)) * 100, 0, 100);
+    // Pick score and reliability keep the Mac app's formulas (consistencyScore is 100 for a single
+    // match there). What is shown is `consistency`, null until there are enough matches.
+    const consistencyScore = avgScore <= 0 ? 0 : clamp(100 - (sd / Math.max(avgScore, 1)) * 100, 0, 100);
+    const consistency = matchCount >= MIN_CONSISTENCY_MATCHES ? consistencyScore : null;
+    const shotAttempts = tm.reduce((a, m) => a + totalAttempts(m), 0);
+    const shotsMade = tm.reduce((a, m) => a + totalMade(m), 0);
     const availability = clamp(100 - (avgBroke / 135) * 100, 0, 100);
     const coverage = clamp((matchCount / 6) * 100, 0, 100);
-    const reliability = 0.52 * consistency + 0.28 * availability + 0.2 * coverage;
+    const reliability = 0.52 * consistencyScore + 0.28 * availability + 0.2 * coverage;
     const defenseIndex = clamp((avgDefRating / 5) * 62 + (avgDefDur / 135) * 38, 0, 100);
     const flags = noteFlags(tm.map((m) => m.notes).join(' '), avgBroke, matchCount);
 
@@ -92,7 +100,12 @@ function summarize(matches, pits, paths) {
       matchCount,
       pickScore: 0,
       averageScore: avgScore,
+      // Legacy per-match average (a match with no shots counts as 0%); used by the pick score.
       shootingEfficiency: avgEfficiency,
+      // Made / attempted over every scouted match; null when no shots were attempted.
+      accuracy: shotAttempts ? shotsMade / shotAttempts : null,
+      shotAttempts,
+      shotsMade,
       reliability,
       defenseIndex,
       averageBrokeSeconds: avgBroke,

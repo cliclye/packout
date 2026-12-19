@@ -288,6 +288,7 @@ handle('ai:set-cover', (id, dataUrl) => ai.setCover(id, dataUrl));
 handle('ai:download', (id) => ai.downloadForRun(id));
 handle('ai:detect', (id) => ai.detect(id));
 handle('ai:track', (id, params) => ai.trackRun(id, params));
+handle('ai:track-result', (id) => ai.getTrackResult(id));
 handle('ai:identify-teams', (id, params) => ai.identifyTeams(id, params));
 handle('ai:detect-start', (id, params) => ai.detectStart(id, params));
 handle('ai:match-from-video', (id) => ai.matchFromVideo(id));

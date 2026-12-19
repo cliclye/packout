@@ -9,7 +9,7 @@ import { fitModel, predictMatch } from '../../shared/predict';
 import { buildGamePlan } from '../../shared/strategy';
 import { findNexusMatch, matchesUntilQueue, stationOf, timeline } from '../../shared/nexus';
 import { loadNexus } from '../lib/nexus';
-import { clock, eventMemo, loadEvent, matchLabel, matchTime, played, relTime, sortMatches, teamNum } from '../lib/tbaLive';
+import { clock, useLiveEvent, matchLabel, matchTime, played, relTime, sortMatches, teamNum } from '../lib/tbaLive';
 
 const PHASES = ['Overall', 'Scouting', 'Defense', 'Auto', 'Teleop', 'Endgame', 'Risk'];
 const PRIORITY = { high: { tone: 'danger', label: 'High priority' }, med: { tone: 'accent', label: 'Medium' }, low: { tone: 'neutral', label: 'Good to know' } };
@@ -46,7 +46,7 @@ function TeamBrief({ c, color, ours, onOpen, summary }) {
           <div className="mini-stats">
             <div><span>Avg points</span><strong>{fmt(p.avg.total)}</strong></div>
             <div><span>Auto</span><strong>{fmt(p.avg.auto)}</strong></div>
-            <div><span>Accuracy</span><strong>{pct(p.accuracy.overall)}</strong></div>
+            <div><span>Accuracy</span><strong>{p.accuracy.overall === null ? 'N/A' : pct(p.accuracy.overall)}</strong></div>
             <div><span>Climb rate</span><strong>{pct(p.climb.rate)}</strong></div>
             <div><span>Uptime</span><strong>{pct(p.reliability.uptime)}</strong></div>
             <div><span>Defense</span><strong>{fmt(p.defense.rating)}/5</strong></div>
@@ -151,30 +151,15 @@ export default function Strategy() {
   const [draft, setDraft] = useState((settings.myTeam || '').trim());
   const [matchKey, setMatchKey] = useState('');
   const snapshot = comp.tbaSnapshot && comp.tbaSnapshot.info?.key === eventKey ? comp.tbaSnapshot : null;
-  const [event, setEvent] = useState(eventMemo.key === eventKey && eventMemo.data ? eventMemo.data : snapshot);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [mapView, setMapView] = useState('heat');
   const [now, setNow] = useState(Date.now());
-  const alive = useRef(true);
   const [nexus, setNexus] = useState({ data: null, error: '' });
 
   const canTba = Boolean(settings.tbaApiKey && eventKey);
-  const refresh = async () => {
-    if (!canTba) return;
-    setLoading(true);
-    try {
-      const d = await loadEvent(eventKey, eventMemo.key === eventKey ? eventMemo.data : event);
-      eventMemo.key = eventKey;
-      eventMemo.data = d;
-      if (alive.current) { setEvent(d); setError(''); }
-    } catch (e) {
-      if (alive.current) setError(e.message);
-    } finally {
-      if (alive.current) setLoading(false);
-    }
-  };
-  useEffect(() => { alive.current = true; refresh(); return () => { alive.current = false; }; }, [eventKey, settings.tbaApiKey]);
+  // Shared event data (same load as Overview and Event live).
+  const ev = useLiveEvent(eventKey, canTba, snapshot);
+  const { data: event, loading, error } = ev;
+  const refresh = () => ev.refresh().catch(() => {});
   // Nexus queue data refreshes every 20 s while this page is open.
   const hasNexus = Boolean(settings.nexusApiKey && eventKey);
   useEffect(() => {
@@ -240,7 +225,7 @@ export default function Strategy() {
           subtitle="Pick your team and match — get a plan from opponent and partner data"
           actions={canTba ? <Button icon="rotate" loading={loading} onClick={refresh}>Refresh TBA</Button> : <Badge tone="warn">Using saved schedule (no TBA)</Badge>}
         />
-        {error && <div className="notice error" style={{ marginBottom: 14 }}>{error}</div>}
+        {error && <div className="notice error row" style={{ marginBottom: 14, justifyContent: 'space-between' }}><span>Couldn't refresh from The Blue Alliance: {error}.{event ? ' Showing the last results we have.' : ''}</span><Button size="sm" icon="rotate" loading={loading} onClick={refresh}>Retry</Button></div>}
 
         <Card>
           <div className="row" style={{ flexWrap: 'wrap', gap: 14 }}>

@@ -10,7 +10,7 @@ const FEATURES = [
   ['chart', 'Analysis across every team and metric'],
   ['route', 'AI robot paths from match video'],
   ['phone', 'Wireless-free phone sync over USB'],
-  ['film', 'Film review synced to scouting data'],
+  ['film', 'Match film in AI Trace, synced to scouting data'],
   ['wrench', 'Pit scouting with robot photos'],
 ];
 

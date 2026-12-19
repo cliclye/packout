@@ -1,15 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, mediaUrl } from '../api';
 import { store, useCurrent } from '../store';
-import { Badge, Button, Card, Empty, Icon, PageHeader, Progress, Segmented, fmt, pct } from '../components/ui';
-import FieldView, { FieldLegend } from '../components/FieldView';
-import { byNatural, climbLabel, estimatedScore, naturalNumber, shootingEfficiency } from '../../shared/models';
+import { Badge, Button, Card, Empty, Icon, NA, Progress, Segmented, fmt, pct } from './ui';
+import FieldView from './FieldView';
+import { byNatural, climbLabel, estimatedScore, naturalNumber, shootingEfficiency, totalAttempts } from '../../shared/models';
 
 const RED_SHADES = ['#ff5a5f', '#ff8a5f', '#ffb05f'];
 const BLUE_SHADES = ['#4d8dff', '#4dc9ff', '#8d7dff'];
 const CHECKPOINTS = [['Auto', 0], ['Teleop', 15], ['Endgame', 105]];
 
-export default function Film() {
+/**
+ * Match film (formerly the Film Review page, now part of AI Trace): a match's video next to its
+ * scouting rows and the robot paths imported for it, drawn in step with the video. Videos are the
+ * competition's attached match videos (comp.videos), separate from AI Trace analyses.
+ */
+export default function MatchFilm() {
   const comp = useCurrent();
   const videoRef = useRef(null);
   const [match, setMatch] = useState('');
@@ -119,23 +124,15 @@ export default function Film() {
   };
 
   if (matchNumbers.length === 0) {
-    return (
-      <div className="page"><div className="page-inner">
-        <PageHeader title="Film Review" subtitle="Match video alongside scouting data and robot paths" />
-        <Card><Empty icon="film" title="No matches yet" body="Import scouting data or a match schedule to review film by match." action={<Button variant="primary" onClick={() => store.go('sync')}>Go to Sync</Button>} /></Card>
-      </div></div>
-    );
+    return <Card><Empty icon="film" title="No matches yet" body="Import scouting data or a match schedule to review film by match." action={<Button variant="primary" onClick={() => store.go('sync')}>Go to Sync</Button>} /></Card>;
   }
 
   return (
-    <div className="page">
-      <div className="page-inner">
-        <PageHeader
-          title="Film Review"
-          subtitle="Match video alongside scouting data and robot paths"
-          actions={<select className="select" value={match} onChange={(e) => setMatch(e.target.value)} aria-label="Match">{matchNumbers.map((m) => <option key={m} value={m}>Match {m}</option>)}</select>}
-        />
-
+    <div className="match-film">
+        <div className="row match-film-bar">
+          <span className="muted">Match video with its scouting rows and imported robot paths</span>
+          <select className="select" value={match} onChange={(e) => setMatch(e.target.value)} aria-label="Match">{matchNumbers.map((m) => <option key={m} value={m}>Match {m}</option>)}</select>
+        </div>
         <div className="grid-main">
           <div className="col">
             <Card>
@@ -155,7 +152,7 @@ export default function Film() {
                   <span className="muted">Jump to</span>
                   {CHECKPOINTS.map(([label, t]) => <Button key={label} size="sm" disabled={!src} onClick={() => jump(t)}>{label}</Button>)}
                 </div>
-                {video && <Button size="sm" variant="ghost" icon="trash" onClick={() => store.removeVideo(video.id)}>Remove video</Button>}
+                {video && <Button size="sm" variant="ghost" icon="trash" title="Unlinks the video from this match. The video file stays on your computer." onClick={() => store.removeVideo(video.id)}>Unlink video</Button>}
               </div>
             </Card>
 
@@ -189,7 +186,7 @@ export default function Film() {
                     {records.map((m) => (
                       <React.Fragment key={m.id}>
                         <tr className="clickable" onClick={() => { store.setSelectedTeam(m.teamNumber); store.go('teams'); }}>
-                          <td><strong>{m.teamNumber}</strong></td><td>{m.autoHub} / {m.teleOpHub}</td><td>{pct(shootingEfficiency(m))}</td>
+                          <td><strong>{m.teamNumber}</strong></td><td>{m.autoHub} / {m.teleOpHub}</td><td>{totalAttempts(m) ? pct(shootingEfficiency(m)) : <NA why="No shots attempted this match." />}</td>
                           <td>{climbLabel(m.teleOpClimb)}{m.brokeDuration ? <Badge tone="danger"> {m.brokeDuration}s down</Badge> : null}</td>
                           <td className="num"><strong>{fmt(estimatedScore(m))}</strong></td>
                         </tr>
@@ -203,7 +200,7 @@ export default function Film() {
             <Card className="film-paths" title="Robot paths" subtitle={runs.length ? 'Drawn up to the current video time' : undefined}
               actions={runs.length > 0 && <Segmented size="sm" value={sync ? 'sync' : 'all'} onChange={(v) => setSync(v === 'sync')} options={[{ value: 'sync', label: 'Follow video' }, { value: 'all', label: 'Full paths' }]} />}>
               {runs.length === 0 ? (
-                <Empty icon="route" title="No paths for this match" body="Track this match's video in AI Trace, or import path CSVs from Sync." action={<Button onClick={() => store.go('trace')}>Open AI Trace</Button>} />
+                <Empty icon="route" title="No paths for this match" body="Track this match's video in AI Trace, or import path CSVs from Sync." action={<Button onClick={() => store.setTraceView('analyses')}>Start an analysis</Button>} />
               ) : (
                 <>
                   <FieldView runs={shownRuns} colors={colors} labels={labels} time={sync ? time + Number(offset || 0) : null} />
@@ -222,7 +219,6 @@ export default function Film() {
             </Card>
           </div>
         </div>
-      </div>
     </div>
   );
 }

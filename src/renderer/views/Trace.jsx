@@ -1,3 +1,4 @@
+import MatchFilm from '../components/MatchFilm';
 import TraceLibrary from '../components/TraceLibrary';
 import TraceReview from '../components/TraceReview';
 import ToolInstaller from '../components/ToolInstaller';
@@ -137,13 +138,25 @@ function PipeStage({ state, n, title, subtitle, children }) {
   );
 }
 
-function Stepper({ step, reach, onGo, busy }) {
+/** Why a step can't be opened yet, in words (shown on hover and when it is clicked). */
+export function lockedReason(stepId, run) {
+  if (!run) return 'Start an analysis first.';
+  if (stepId === 'track') return 'Download the video and detect robots first.';
+  if (stepId === 'review') {
+    if (!run.hasDetections) return 'Detect robots, then track them, to review the paths.';
+    if (run.tracked && !run.hasResult) return 'This analysis was tracked before Packout saved results. Track robots once more to review it.';
+    return 'Track robots on the Field & teams step to review the paths.';
+  }
+  return '';
+}
+
+function Stepper({ step, reach, onGo, busy, run }) {
   const idx = STEPS.findIndex((s) => s.id === step);
   return (
     <div className="stepper">
       {STEPS.map((s, i) => (
         <React.Fragment key={s.id}>
-          <button disabled={busy || i > reach} aria-current={i === idx ? 'step' : undefined} className={`step ${i === idx ? 'current' : i < idx ? 'done' : ''} ${i <= reach ? 'clickable' : ''}`} onClick={() => i <= reach && onGo(s.id)}>
+          <button disabled={busy} aria-disabled={i > reach || undefined} title={i > reach ? lockedReason(s.id, run) : undefined} aria-current={i === idx ? 'step' : undefined} className={`step ${i === idx ? 'current' : i < idx ? 'done' : ''} ${i <= reach ? 'clickable' : 'locked'}`} onClick={() => (i <= reach ? onGo(s.id) : store.toast(lockedReason(s.id, run), 'info'))}>
             <span className="bubble">{i < idx ? <Icon name="check" size={14} /> : i + 1}</span>
             <span>{s.label}</span>
           </button>
@@ -168,7 +181,7 @@ function ToolRow({ ok, title, detail, action }) {
 
 export default function Trace() {
   const comp = useCurrent();
-  const { settings, traceSeed } = useApp();
+  const { settings, traceSeed, traceView } = useApp();
   const [runs, setRuns] = useState([]);
   const [run, setRun] = useState(null);
   const [step, setStep] = useState('source');
@@ -301,6 +314,15 @@ export default function Trace() {
       setStartInfo(null);
       setMatchLabel(r.matchNumber || '');
       setStep(r.hasDetections ? 'track' : 'process');
+      // A finished analysis opens on its saved result: no need to track again to review it.
+      if (r.hasResult) {
+        api.ai.trackResult(r.id).then((res) => {
+          if (runIdRef.current !== r.id || !res || !res.ok) return;
+          setResult(res);
+          setHidden(new Set(res.robots.filter((x) => !x.history.length).map((x) => `ai:${r.id}:${x.team}`)));
+          setStep('review');
+        }).catch(() => {});
+      }
     },
     [settings.fieldCalibration]
   );
@@ -965,7 +987,7 @@ export default function Trace() {
               </div>
             )}
             {imported ? (
-              <div className="notice ok">Imported into {comp.name}. Open <button type="button" className="link-btn" onClick={() => store.go('film')}>Film Review</button> or a team’s profile to see it.</div>
+              <div className="notice ok">Imported into {comp.name}. Open <button type="button" className="link-btn" onClick={() => store.setTraceView('film')}>Match film</button> or a team’s profile to see it.</div>
             ) : null}
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <Button variant="primary" icon="check" disabled={!visibleCount || busy} onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
@@ -978,9 +1000,26 @@ export default function Trace() {
     </div>
   );
 
+  const viewTabs = (
+    <div className="trace-views">
+      <Segmented value={traceView === 'film' ? 'film' : 'analyses'} onChange={(v) => store.setTraceView(v)} options={[{ value: 'analyses', label: 'Analyses' }, { value: 'film', label: 'Match film' }]} />
+    </div>
+  );
+  if (traceView === 'film') {
+    return (
+      <div className="page">
+        <div className="page-inner">
+          {viewTabs}
+          <MatchFilm />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="page">
       <div className="page-inner">
+        {viewTabs}
         {run && <PageHeader
           subtitle={run.label}
           actions={
@@ -996,7 +1035,10 @@ export default function Trace() {
             </>
           }
         />}
-        <Stepper step={step} reach={reach} onGo={setStep} busy={busy} />
+        <Stepper step={step} reach={reach} onGo={setStep} busy={busy} run={run} />
+        {step === 'track' && run?.tracked && !run.hasResult && !result && (
+          <div className="notice" style={{ marginBottom: 14 }}>This analysis was tracked {run.tracked.at ? `on ${new Date(run.tracked.at).toLocaleString()}` : 'earlier'}, before Packout kept tracking results. Track robots once more to review and import it; from then on it opens straight to Review &amp; import.</div>
+        )}
         {step === 'source' && (
           <div className={runs.length ? 'trace-start' : 'trace-start solo'}>
             {sourcePanel}

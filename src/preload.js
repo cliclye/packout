@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('packout', {
     download: (id) => call('ai:download', id),
     detect: (id) => call('ai:detect', id),
     track: (id, params) => call('ai:track', id, params),
+    trackResult: (id) => call('ai:track-result', id),
     identifyTeams: (id, params) => call('ai:identify-teams', id, params),
     detectStart: (id, params) => call('ai:detect-start', id, params),
     matchFromVideo: (id) => call('ai:match-from-video', id),

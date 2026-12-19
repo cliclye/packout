@@ -1,11 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { getSummaries, store, useCurrent } from '../store';
-import { Badge, Card, Empty, RankBadge, RiskTag, RoleTag, Segmented, Stat, fmt, pct } from './ui';
+import { Badge, Card, Empty, NA, RankBadge, RiskTag, RoleTag, Segmented, Stat, fmt, pct } from './ui';
 import FieldView, { FieldLegend } from './FieldView';
 import { LineChart } from './charts';
 import { mediaUrl } from '../api';
-import { estimatedScore, shootingEfficiency, climbLabel, pitLabels, byNatural } from '../../shared/models';
-import { stddev } from '../../shared/analytics';
+import { estimatedScore, shootingEfficiency, totalAttempts, climbLabel, pitLabels, byNatural } from '../../shared/models';
 
 export function PathExplorer({ runs, height }) {
   const [mode, setMode] = useState('paths');
@@ -76,7 +75,6 @@ export default function TeamDetail({ teamNumber }) {
   }
   const { records, pit, runs } = data;
   const scores = records.map(estimatedScore);
-  const consistency = Math.max(0, 100 - stddev(scores) * 5);
   const l2plus = records.length ? records.filter((m) => m.teleOpClimb >= 3).length / records.length : 0;
   const burden = records.length ? records.reduce((a, m) => a + m.underDefDuration, 0) / records.length : 0;
   const noted = records.length ? records.filter((m) => m.notes.trim()).length / records.length : 0;
@@ -102,14 +100,14 @@ export default function TeamDetail({ teamNumber }) {
 
       <div className="stat-grid two">
         <Stat label="Pick score" value={fmt(summary.pickScore)} hint={`rank ${summary.rank}`} tone="accent" />
-        <Stat label="Reliability" value={fmt(summary.reliability, 0)} hint={`${summary.matchCount} matches`} tone="teal" />
-        <Stat label="Efficiency" value={pct(summary.shootingEfficiency)} hint={`${fmt(summary.averageScore)} avg pts`} tone="ok" />
+        <Stat label="Reliability" value={fmt(summary.reliability, 0)} hint={`${summary.matchCount} match${summary.matchCount === 1 ? '' : 'es'}${summary.matchCount < 3 ? ' · low sample, rough guide' : ''}`} tone="teal" />
+        <Stat label="Accuracy" value={summary.accuracy === null ? <NA why="No shots attempted in the scouted matches, so accuracy is undefined (not 0%)." /> : pct(summary.accuracy)} hint={`${summary.shotsMade}/${summary.shotAttempts} shots · ${fmt(summary.averageScore)} avg pts`} tone="ok" />
         <Stat label="Defense" value={fmt(summary.defenseIndex, 0)} hint={`${fmt(summary.averageBrokeSeconds, 0)}s avg down`} tone="pink" />
       </div>
 
       <Card title="Advanced profile">
         <div className="mini-stats">
-          <div><span>Consistency</span><strong>{fmt(consistency, 0)}%</strong></div>
+          <div><span>Consistency</span><strong>{summary.consistency === null ? <NA why={`Needs 3+ scouted matches (has ${summary.matchCount}).`} /> : `${fmt(summary.consistency, 0)}%`}</strong></div>
           <div><span>L2+ climb rate</span><strong>{pct(l2plus)}</strong></div>
           <div><span>Time under defense</span><strong>{fmt(burden, 0)}s</strong></div>
           <div><span>Notes coverage</span><strong>{pct(noted)}</strong></div>
@@ -149,7 +147,7 @@ export default function TeamDetail({ teamNumber }) {
                     <td><strong>Q{m.matchNumber}</strong></td>
                     <td>{m.autoHub}</td>
                     <td>{m.teleOpHub}</td>
-                    <td>{pct(shootingEfficiency(m))}</td>
+                    <td>{totalAttempts(m) ? pct(shootingEfficiency(m)) : <NA why="No shots attempted this match." />}</td>
                     <td>{climbLabel(m.teleOpClimb)}</td>
                     <td>{m.brokeDuration ? `${m.brokeDuration}s` : '–'}</td>
                     <td className="num"><strong>{fmt(estimatedScore(m))}</strong></td>

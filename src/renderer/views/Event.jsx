@@ -3,7 +3,8 @@ import { api } from '../api';
 import { getSummaries, store, useApp, useCurrent } from '../store';
 import { AnimatedValue, Badge, Button, Card, Empty, Icon, PageHeader, SearchInput, Segmented, Spinner, Stat, fmt } from '../components/ui';
 import { BarList } from '../components/charts';
-import { LEVEL_NAMES, eventMemo, clock, lastPlayed, loadEvent, matchLabel, matchTime, nextUp, played, relTime, sortMatches, tbaMatchUrl, tbaTeamUrl, teamNum, videoLinks } from '../lib/tbaLive';
+import { LEVEL_NAMES, clock, lastPlayed, matchLabel, matchTime, nextUp, played, relTime, sortMatches, tbaMatchUrl, tbaTeamUrl, teamNum, useLiveEvent, videoLinks } from '../lib/tbaLive';
+import { STALE_MS } from '../../shared/matchStatus';
 import { naturalNumber } from '../../shared/models';
 import { fitModel, predictMatch, simulateQuals } from '../../shared/predict';
 
@@ -105,7 +106,7 @@ function MatchRow({ m, info, now, myTeam, scoutedBy, onTeam, onVideo, onTrace, d
       )}
       <div className="mrow-actions">
         {videos.map((v, i) => <Button key={i} size="sm" icon="play" onClick={() => api.shell.openExternal(v.url)}>{v.type === 'YouTube' ? 'Watch' : 'TBA video'}</Button>)}
-        {yt && m.comp_level === 'qm' && <Button size="sm" variant="ghost" icon={downloading === m.key ? undefined : 'film'} loading={downloading === m.key} onClick={() => onVideo(m, yt)} title="Download into Film Review for this match">Film Review</Button>}
+        {yt && m.comp_level === 'qm' && <Button size="sm" variant="ghost" icon={downloading === m.key ? undefined : 'film'} loading={downloading === m.key} onClick={() => onVideo(m, yt)} title="Download and attach to this match's film in AI Trace">Match film</Button>}
         {yt && <Button size="sm" variant="ghost" icon="route" onClick={() => onTrace(m, yt)} title="Start an AI trace from this video">Trace</Button>}
         <Button size="sm" variant="ghost" icon="external" onClick={() => api.shell.openExternal(tbaMatchUrl(m))} aria-label="Open on TBA" />
       </div>
@@ -121,9 +122,9 @@ export default function Event() {
   const eventKey = (comp.eventKey || '').trim();
   const snap = comp.tbaSnapshot && comp.tbaSnapshot.info?.key === eventKey ? comp.tbaSnapshot : null;
   const canLive = Boolean(settings.tbaApiKey && eventKey);
-  const [data, setData] = useState(eventMemo.key === eventKey && eventMemo.data ? eventMemo.data : snap);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  // Shared with Overview and Game plan: one load per event, shown here as soon as matches arrive.
+  const ev = useLiveEvent(eventKey, canLive, snap);
+  const { data, loading, error } = ev;
   const [auto, setAuto] = useState(true);
   const [tab, setTab] = useState('matches');
   const [filter, setFilter] = useState('all');
@@ -134,35 +135,16 @@ export default function Event() {
   const [keyDraft, setKeyDraft] = useState(eventKey);
   const [dl, setDl] = useState('');
   const myTeam = (settings.myTeam || '').trim();
-  const alive = useRef(true);
   const defaulted = useRef(false);
+  const refresh = useCallback(() => ev.refresh().catch(() => {}), [eventKey, canLive]);
 
-  const refresh = useCallback(async (silent = false) => {
-    if (!eventKey || !canLive) return;
-    if (!silent) setLoading(true);
-    try {
-      const d = await loadEvent(eventKey, eventMemo.key === eventKey ? eventMemo.data : snap);
-      if (!alive.current) return;
-      eventMemo.key = eventKey;
-      eventMemo.data = d;
-      setData(d);
-      setError('');
-    } catch (e) {
-      if (alive.current) setError(e.message);
-    } finally {
-      if (alive.current) setLoading(false);
-    }
-  }, [eventKey, canLive]);
-
+  // Refresh on opening when what we show is older than a minute (or only the saved snapshot).
   useEffect(() => {
-    alive.current = true;
-    refresh(Boolean(data));
-    return () => { alive.current = false; };
-  }, [refresh]);
-
+    if (canLive && eventKey && ev.live && data && Date.now() - data.fetchedAt > 60000) refresh();
+  }, [eventKey, canLive]);
   useEffect(() => {
     if (!auto || !canLive) return undefined;
-    const id = setInterval(() => refresh(true), REFRESH_MS);
+    const id = setInterval(refresh, REFRESH_MS);
     return () => clearInterval(id);
   }, [auto, eventKey, refresh]);
   useEffect(() => {
@@ -183,7 +165,7 @@ export default function Event() {
     try {
       const file = await api.video.download({ url: `https://www.youtube.com/watch?v=${yt.key}`, matchNumber: String(m.match_number), jobId: m.key });
       store.setMatchVideo(String(m.match_number), file);
-      store.toast(`Video for ${matchLabel(m, data.info)} added to Film Review`, 'success');
+      store.toast(`Video for ${matchLabel(m, data.info)} added to Match film in AI Trace`, 'success');
     } catch (e) {
       store.toast(e.message.split('\n')[0], 'error');
     } finally {
@@ -255,18 +237,36 @@ export default function Event() {
           subtitle={info ? `${[info.city, info.state_prov].filter(Boolean).join(', ')} · ${info.start_date} → ${info.end_date} · ${eventKey}` : eventKey}
           actions={
             <>
-              {!canLive && <Badge tone="warn">Snapshot · {new Date(data.fetchedAt).toLocaleString()}</Badge>}
+              {data && !ev.live && <Badge tone="warn">Saved snapshot · {new Date(data.fetchedAt).toLocaleString()}</Badge>}
+              {data && ev.live && now - data.fetchedAt > STALE_MS && <Badge tone="warn">Not updated for {Math.round((now - data.fetchedAt) / 60000)} min</Badge>}
               {canLive && <label className="check muted"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Auto-refresh</label>}
               {data && <span className="muted" style={{ fontSize: 12 }}>Updated {new Date(data.fetchedAt).toLocaleTimeString()}</span>}
-              {canLive && <Button icon="rotate" loading={loading} onClick={() => refresh(false)}>Refresh</Button>}
+              {canLive && <Button icon="rotate" loading={loading} onClick={refresh}>Refresh</Button>}
               {info?.webcasts?.length > 0 && <Button icon="play" onClick={() => api.shell.openExternal(`https://www.youtube.com/watch?v=${info.webcasts[0].channel}`)}>Webcast</Button>}
               <Button variant="ghost" icon="external" onClick={() => api.shell.openExternal(`https://www.thebluealliance.com/event/${eventKey}`)}>TBA</Button>
             </>
           }
         />
 
-        {error && <div className="notice error" style={{ marginBottom: 14 }}>{error}{data ? ' — showing the last data we have.' : ''}</div>}
-        {!data && loading && <div className="event-empty"><Spinner /> Loading event…</div>}
+        {error && data && (
+          <div className="notice error row" style={{ marginBottom: 14, justifyContent: 'space-between' }}>
+            <span>Couldn't refresh: {error}. Showing {ev.live ? 'results' : 'the saved snapshot'} from {new Date(data.fetchedAt).toLocaleString()}.</span>
+            <Button size="sm" icon="rotate" loading={loading} onClick={refresh}>Retry</Button>
+          </div>
+        )}
+        {!data && loading && (
+          <Card>
+            <div className="event-loading">
+              <Spinner />
+              <div><strong>Loading {eventKey} from The Blue Alliance…</strong><span className="muted">Schedule, results and rankings. Rankings and predictions fill in as they arrive.</span></div>
+            </div>
+          </Card>
+        )}
+        {!data && !loading && error && (
+          <Card>
+            <Empty icon="alert" title="Couldn't load the event" body={`${error}. Check your internet connection, your Blue Alliance key and the event key (${eventKey}).`} action={<div className="row"><Button variant="primary" icon="rotate" onClick={refresh}>Retry</Button><Button icon="sliders" onClick={() => store.go('settings', 'event')}>Event settings</Button></div>} />
+          </Card>
+        )}
 
         {data && (
           <>

@@ -10,7 +10,6 @@ import Picklist from './views/Picklist';
 import Teams from './views/Teams';
 import Analysis from './views/Analysis';
 import DeepDive, { Compare } from './views/DeepDive';
-import Film from './views/Film';
 import Trace from './views/Trace';
 import Pit from './views/Pit';
 import Sync from './views/Sync';
@@ -40,7 +39,6 @@ const groups = [
     ['analysis', 'Charts', 'chart', Analysis],
   ]],
   ['AI Trace', [['trace', 'AI Trace', 'route', Trace]]],
-  ['Film', [['film', 'Film review', 'film', Film]]],
   ['Sync', [['sync', 'Import & sync', 'sync', Sync]]],
   ['Workspace', [
     ['settings', 'Settings', 'sliders', Settings],
@@ -262,7 +260,7 @@ export default function App() {
   if (!ready) return <div className="boot"><Logo size={44} /></div>;
   if (!settings.onboardingDone) return <><Onboarding /><Toasts /></>;
 
-  const entry = pages.find((p) => p.id === page) || pages[0];
+  const entry = pages.find((p) => p.id === (page === 'film' ? 'trace' : page)) || pages[0];
   const View = entry.view;
   const needsComp = !comp && entry.id !== 'settings';
 

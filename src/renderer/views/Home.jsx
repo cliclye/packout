@@ -2,10 +2,11 @@ import React, { useMemo } from 'react';
 import { OverviewCharts, Efficiency } from '../components/OverviewCharts';
 import { api } from '../api';
 import { store, useApp, useCurrent, useSummaries } from '../store';
-import { Badge, Button, Card, Empty, Icon } from '../components/ui';
+import { Badge, Button, Card, Empty, Icon, Spinner } from '../components/ui';
 
 import { importPaths } from '../lib/importing';
-import { eventMemo, played } from '../lib/tbaLive';
+import { useLiveEvent } from '../lib/tbaLive';
+import { nextMatchStatus } from '../../shared/matchStatus';
 
 const openTeam = (team) => { store.setSelectedTeam(team); store.go('teams'); };
 const openInPicklist = (team) => { store.setSelectedTeam(team); store.go('picklist'); };
@@ -20,18 +21,45 @@ function TeamButtons({ teams, mine }) {
   );
 }
 
-/** Your team's next scheduled match: unplayed on TBA when we have results, otherwise not yet scouted. */
-function useNextMatch(comp, myTeam) {
-  return useMemo(() => {
-    if (!myTeam || !comp.schedule.length) return null;
-    const tba = eventMemo.data && eventMemo.key === comp.eventKey ? eventMemo.data.matches : null;
-    const playedQuals = new Set((tba || []).filter((m) => m.comp_level === 'qm' && played(m)).map((m) => m.match_number));
-    const scouted = new Set(comp.matches.map((m) => Number(m.matchNumber)));
-    const done = (n) => (tba ? playedQuals.has(n) : scouted.has(n));
-    const mine = comp.schedule.filter((s) => s.redTeams.includes(myTeam) || s.blueTeams.includes(myTeam));
-    const next = mine.find((s) => !done(s.matchNumber));
-    return next ? { ...next, left: mine.filter((s) => !done(s.matchNumber)).length, total: mine.length } : { finished: true, total: mine.length };
-  }, [comp.schedule, comp.matches, comp.eventKey, myTeam]);
+/**
+ * Your team's next match, from The Blue Alliance results (live this session, else the saved
+ * snapshot, shown as possibly stale). Scouting coverage is never taken to mean a match was played.
+ */
+function useNextMatch(comp, myTeam, settings) {
+  const eventKey = comp.eventKey || '';
+  const snap = comp.tbaSnapshot && comp.tbaSnapshot.info?.key === eventKey ? comp.tbaSnapshot : null;
+  const canLive = Boolean(settings.tbaApiKey && eventKey);
+  const ev = useLiveEvent(eventKey, canLive && Boolean(myTeam) && comp.schedule.length > 0, snap);
+  const status = useMemo(() => nextMatchStatus(comp.schedule, myTeam, ev.data, {
+    loading: ev.loading,
+    error: ev.error,
+    scouted: new Set(comp.matches.map((m) => Number(m.matchNumber))),
+  }), [comp.schedule, comp.matches, myTeam, ev.data, ev.loading, ev.error]);
+  return { ...status, canLive, live: ev.live, refreshing: ev.loading, refresh: ev.refresh };
+}
+
+const ago = (ms) => {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  return h < 48 ? `${h} h ago` : new Date(ms).toLocaleDateString();
+};
+
+/** "Results as of …" line under the next-match card, with a refresh. */
+function Freshness({ next }) {
+  if (!next.fetchedAt && !next.error) return null;
+  const old = next.stale || !next.live;
+  return (
+    <div className={`next-fresh ${old ? 'stale' : ''}`}>
+      <Icon name={next.error ? 'alert' : old ? 'clock' : 'check'} size={13} />
+      <span>
+        {next.error ? `Couldn't refresh (${next.error}). ` : ''}
+        {next.fetchedAt ? `Results from The Blue Alliance, ${next.live ? '' : 'saved '}${ago(next.fetchedAt)}${old ? ' — may be out of date' : ''}` : ''}
+      </span>
+      {next.canLive && <Button size="sm" variant="ghost" icon="rotate" loading={next.refreshing} onClick={() => next.refresh()}>Refresh</Button>}
+    </div>
+  );
 }
 
 const STEPS = [
@@ -48,12 +76,52 @@ const QUICK = [
   { page: 'sync', icon: 'sync', title: 'Import data', hint: 'Phones, files, schedule' },
 ];
 
+function NextMatchCard({ next, myTeam }) {
+  const m = next.match;
+  let body;
+  if (next.state === 'next') {
+    body = (
+      <>
+        <div className="next-title"><strong>{m.name}</strong>{m.timeLabel && <span className="muted">{m.timeLabel}</span>}</div>
+        <div className="next-alliances">
+          <div className="next-side red"><span>Red</span><TeamButtons teams={m.redTeams} mine={myTeam} /></div>
+          <div className="next-side blue"><span>Blue</span><TeamButtons teams={m.blueTeams} mine={myTeam} /></div>
+        </div>
+        <div className="row"><Button variant="primary" icon="crosshair" onClick={() => store.go('strategy')}>Open game plan</Button></div>
+      </>
+    );
+  } else if (next.state === 'finished') {
+    body = <Empty icon="check" title="No upcoming matches" body={`The Blue Alliance shows all ${next.total} of team ${myTeam}'s qualification matches as played. Plan alliance selection next.`} action={<Button variant="primary" icon="picklist" onClick={() => store.go('picklist')}>Open picklist</Button>} />;
+  } else if (next.state === 'loading') {
+    body = <div className="next-loading"><Spinner /> <span>Checking which matches are done on The Blue Alliance…</span></div>;
+  } else if (next.state === 'unknown') {
+    const g = next.guess;
+    body = (
+      <Empty
+        icon={next.error ? 'alert' : 'info'}
+        title={next.error ? "Couldn't load match results" : 'Match results not loaded'}
+        body={`${next.error ? `${next.error}. ` : next.canLive ? '' : 'Add a Blue Alliance key and this competition’s event key to see which matches are done. '}Packout won't guess which matches were played from scouting data.${g ? ` Team ${myTeam}'s first match not scouted yet is ${g.name}.` : ''}`}
+        action={next.canLive ? <Button variant="primary" icon="rotate" loading={next.refreshing} onClick={() => next.refresh()}>Try again</Button> : <Button icon="sliders" onClick={() => store.go('settings', 'event')}>Open settings</Button>}
+      />
+    );
+  } else {
+    body = <Empty icon="info" title="Not on the schedule" body={`Team ${myTeam} is not in the loaded schedule.`} action={<Button icon="sync" onClick={() => store.go('sync')}>Load schedule</Button>} />;
+  }
+  const subtitle = next.state === 'next' ? `${next.played + 1} of ${next.total} for team ${myTeam}` : undefined;
+  return (
+    <Card className="next-card" title={next.state === 'finished' ? 'Your matches' : 'Your next match'} subtitle={subtitle}>
+      {body}
+      {(next.state === 'next' || next.state === 'finished') && <Freshness next={next} />}
+    </Card>
+  );
+}
+
 export default function Home() {
   const comp = useCurrent();
   const { settings } = useApp();
   const summaries = useSummaries();
   const myTeam = (settings.myTeam || '').trim();
-  const next = useNextMatch(comp, myTeam);
+  const next = useNextMatch(comp, myTeam, settings);
 
   const info = useMemo(() => {
     const scoutedMatches = new Set(comp.matches.map((m) => Number(m.matchNumber)));
@@ -111,25 +179,7 @@ export default function Home() {
               </ol>
             </Card>
           ) : (
-            <Card className="next-card" title="Your next match" subtitle={next && !next.finished ? `${next.total - next.left + 1} of ${next.total} for team ${myTeam}` : undefined}>
-              {!next || next.finished ? (
-                <Empty
-                  icon={next && next.finished ? 'check' : 'info'}
-                  title={next && next.finished ? 'All matches played' : 'Not on the schedule'}
-                  body={next && next.finished ? `Team ${myTeam} has played all ${next.total} scheduled matches. Plan alliance selection next.` : `Team ${myTeam} is not in the loaded schedule.`}
-                  action={next && next.finished ? <Button variant="primary" icon="picklist" onClick={() => store.go('picklist')}>Open picklist</Button> : <Button icon="sync" onClick={() => store.go('sync')}>Load schedule</Button>}
-                />
-              ) : (
-                <>
-                  <div className="next-title"><strong>{next.name}</strong>{next.timeLabel && <span className="muted">{next.timeLabel}</span>}</div>
-                  <div className="next-alliances">
-                    <div className="next-side red"><span>Red</span><TeamButtons teams={next.redTeams} mine={myTeam} /></div>
-                    <div className="next-side blue"><span>Blue</span><TeamButtons teams={next.blueTeams} mine={myTeam} /></div>
-                  </div>
-                  <div className="row"><Button variant="primary" icon="crosshair" onClick={() => store.go('strategy')}>Open game plan</Button></div>
-                </>
-              )}
-            </Card>
+            <NextMatchCard next={next} myTeam={myTeam} />
           )}
           <Card title="Quick actions" actions={<Button icon="sync" size="sm" onClick={rescan}>Rescan folders</Button>}>
             <div className="quick-actions">

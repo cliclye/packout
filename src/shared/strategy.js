@@ -8,7 +8,7 @@ const { insights } = require('./deepstats');
 const { startedLeft } = require('./pathData');
 
 const f1 = (v) => (Number.isFinite(v) ? v.toFixed(1) : '–');
-const p0 = (v) => `${Math.round(v * 100)}%`;
+const p0 = (v) => (Number.isFinite(v) ? `${Math.round(v * 100)}%` : 'N/A');
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
 const by = (xs, fn) => [...xs].sort((a, b) => fn(b) - fn(a));
 
@@ -104,7 +104,7 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
   if (top && top.has) {
     const delta = top.profile.defense.defendedDelta;
     const thin = top.profile.matches < 3 ? ` (only ${top.profile.matches} scouted match${top.profile.matches === 1 ? '' : 'es'} — treat as a rough guide)` : '';
-    const why = `${top.team} averages ${f1(top.profile.avg.total)} pts at ${p0(top.profile.accuracy.overall)} accuracy${thin}`;
+    const why = `${top.team} averages ${f1(top.profile.avg.total)} pts${top.profile.accuracy.overall === null ? ' (no shots recorded)' : ` at ${p0(top.profile.accuracy.overall)} accuracy`}${thin}`;
     if (defender) {
       const same = defender.team === ours;
       add('Defense', 'high', `${same ? 'You' : `Have ${defender.team}`} defend ${top.team}`, `${why}${delta !== null && delta < -3 ? `; they drop ${f1(Math.abs(delta))} pts when defended` : ''}. ${defender.team} is the best defender here (rating ${f1(defender.profile.defense.rating)}/5, ${defender.profile.defense.time ? `${Math.round(defender.profile.defense.time)}s per match playing D` : 'defense experience on record'}).`);
@@ -113,7 +113,7 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
     }
     if (top.profile.reliability.downMatches >= 0.34) add('Defense', 'low', `${top.team} breaks down often`, `Down in ${p0(top.profile.reliability.downMatches)} of their matches (${f1(top.profile.reliability.avgDown)}s average). If they go dead early, switch your defender back to scoring.`);
   }
-  const weakAcc = opp.filter((c) => c.has && c.profile.avg.shots >= 5 && c.profile.accuracy.overall < 0.6);
+  const weakAcc = opp.filter((c) => c.has && c.profile.avg.shots >= 5 && c.profile.accuracy.overall !== null && c.profile.accuracy.overall < 0.6);
   for (const c of weakAcc) add('Defense', 'low', `${c.team} misses a lot`, `Only ${p0(c.profile.accuracy.overall)} accuracy on ${f1(c.profile.avg.shots)} shots per match — they waste cycles, so you don’t need to over-commit defense against them.`);
 
   // ---- autonomous --------------------------------------------------------------------
@@ -137,7 +137,7 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
     const ourTele = sum(known(mine).map((c) => c.profile.avg.tele + c.profile.avg.pass));
     const oppTele = sum(known(opp).map((c) => c.profile.avg.tele + c.profile.avg.pass));
     const scorer = by(known(mine), (c) => c.profile.avg.tele)[0];
-    add('Teleop', ourTele < oppTele ? 'high' : 'med', `Teleop outlook: ${f1(ourTele)} vs ${f1(oppTele)} pts`, `${scorer.team} is your top teleop scorer (${f1(scorer.profile.avg.tele)} teleop pts, ${p0(scorer.profile.accuracy.tele)} accuracy) — keep their cycles clear of traffic${ourTele < oppTele ? '. You’re behind on paper, so look to speed up cycles and use passing from partners.' : '.'}`);
+    add('Teleop', ourTele < oppTele ? 'high' : 'med', `Teleop outlook: ${f1(ourTele)} vs ${f1(oppTele)} pts`, `${scorer.team} is your top teleop scorer (${f1(scorer.profile.avg.tele)} teleop pts${scorer.profile.accuracy.tele === null ? '' : `, ${p0(scorer.profile.accuracy.tele)} accuracy`}) — keep their cycles clear of traffic${ourTele < oppTele ? '. You’re behind on paper, so look to speed up cycles and use passing from partners.' : '.'}`);
     const passer = by(known(mine), (c) => c.profile.avg.passed)[0];
     if (passer && passer.profile.avg.passed >= 2 && passer.team !== scorer.team) add('Teleop', 'low', `Use ${passer.team}’s passing`, `${passer.team} averages ${f1(passer.profile.avg.passed)} passes per match — feed ${scorer.team} to keep their cycle going.`);
   }

@@ -2,10 +2,12 @@
  * Advanced per-team statistics derived ONLY from data the scouting phones already
  * record (match JSON fields) plus AI robot paths. Nothing here needs new inputs.
  */
-const { climbPoints, byNatural, shootingEfficiency } = require('./models');
+const { climbPoints, byNatural, shootingEfficiency, totalAttempts: shotAttempts } = require('./models');
 const { isGap } = require('./pathData');
 
 const MATCH_SECONDS = 135;
+/** Score spread needs a few matches before it means anything; below this it is "not enough data". */
+const MIN_SPREAD_MATCHES = 3;
 // Playing field in metres; paths are stored as 0..1 of this rectangle.
 const FIELD_M = { x: 16.46, y: 8.23 };
 
@@ -78,7 +80,8 @@ function buildProfile(records, runs = []) {
   const autoMiss = sum(recs.map((m) => m.autoHubMissed));
   const teleMade = sum(recs.map((m) => m.teleOpHub));
   const teleMiss = sum(recs.map((m) => m.teleOpHubMissed));
-  const acc = (made, miss) => (made + miss ? made / (made + miss) : 0);
+  // Accuracy is undefined, not 0%, when no shots were attempted.
+  const acc = (made, miss) => (made + miss ? made / (made + miss) : null);
 
   const climbs = recs.map((m) => m.teleOpClimb);
   const attempts = climbs.filter((c) => c >= 1).length;
@@ -102,7 +105,7 @@ function buildProfile(records, runs = []) {
   return {
     matches: n,
     records: recs,
-    perMatch: recs.map((m, i) => ({ matchNumber: m.matchNumber, ...pts[i], efficiency: shootingEfficiency(m), broke: broke[i], underDef: underDef[i], climbLevel: m.teleOpClimb, attempts: m.autoHub + m.autoHubMissed + m.teleOpHub + m.teleOpHubMissed })),
+    perMatch: recs.map((m, i) => ({ matchNumber: m.matchNumber, ...pts[i], efficiency: shotAttempts(m) ? shootingEfficiency(m) : null, broke: broke[i], underDef: underDef[i], climbLevel: m.teleOpClimb, attempts: m.autoHub + m.autoHubMissed + m.teleOpHub + m.teleOpHubMissed })),
     avg: {
       total: meanTotal,
       auto: mean(pts.map((p) => p.auto)),
@@ -115,13 +118,16 @@ function buildProfile(records, runs = []) {
       shots: mean(recs.map((m) => m.autoHub + m.autoHubMissed + m.teleOpHub + m.teleOpHubMissed)),
     },
     accuracy: { auto: acc(autoMade, autoMiss), tele: acc(teleMade, teleMiss), overall: acc(autoMade + teleMade, autoMiss + teleMiss) },
+    // What the shooting numbers rest on: made / attempted over all scouted matches.
+    shots: { made: autoMade + teleMade, attempts: autoMade + autoMiss + teleMade + teleMiss, matchesWithShots: recs.filter((m) => shotAttempts(m) > 0).length },
     climb: { attempts, successes, attemptRate: n ? attempts / n : 0, successRate: attempts ? successes / attempts : 0, rate: n ? successes / n : 0, highRate: n ? levelCounts.l2 / n + levelCounts.l3 / n : 0, autoRate: n ? recs.filter((m) => m.autoClimb > 1).length / n : 0, levels: levelCounts },
     reliability: {
       avgDown: mean(broke),
       uptime: 1 - mean(broke) / MATCH_SECONDS,
       downMatches: n ? broke.filter((b) => b > 0).length / n : 0,
-      sd: sd(totals),
-      cv: meanTotal > 0 ? sd(totals) / meanTotal : 0,
+      // Spread of scores; null until there are enough matches for it to mean something.
+      sd: n >= MIN_SPREAD_MATCHES ? sd(totals) : null,
+      cv: n >= MIN_SPREAD_MATCHES ? (meanTotal > 0 ? sd(totals) / meanTotal : 0) : null,
       floor: n ? Math.min(...totals) : 0,
       ceiling: n ? Math.max(...totals) : 0,
       median: n ? [...totals].sort((a, b) => a - b)[Math.floor((n - 1) / 2)] : 0,
@@ -144,7 +150,7 @@ const METRICS = [
   { id: 'endgame', label: 'Endgame points', unit: 'pts', higher: true, get: (p) => p.avg.climb },
   { id: 'climb', label: 'Climb success', pct: true, higher: true, get: (p) => p.climb.rate },
   { id: 'uptime', label: 'Uptime', pct: true, higher: true, get: (p) => p.reliability.uptime },
-  { id: 'consistency', label: 'Consistency', pct: true, higher: true, get: (p) => Math.max(0, 1 - p.reliability.cv) },
+  { id: 'consistency', label: 'Consistency', pct: true, higher: true, get: (p) => (p.reliability.cv === null ? null : Math.max(0, 1 - p.reliability.cv)) },
   { id: 'defense', label: 'Defense', unit: '/5', higher: true, get: (p) => p.defense.rating },
 ];
 
@@ -182,8 +188,12 @@ function buildField(matches, paths, summaries) {
   for (const [team, p] of rated) {
     const r = {};
     for (const m of METRICS) {
-      const all = rated.map(([, q]) => m.get(q));
-      r[m.id] = { value: m.get(p), pct: percentile(all, m.get(p), m.higher), rank: all.filter((x) => (m.higher ? x > m.get(p) : x < m.get(p))).length + 1, of: all.length };
+      // Teams without a value (no shots, too few matches) are left out of the ranking, not ranked as 0.
+      const all = rated.map(([, q]) => m.get(q)).filter((x) => x !== null && x !== undefined);
+      const v = m.get(p);
+      r[m.id] = v === null || v === undefined
+        ? { value: null, pct: null, rank: null, of: all.length }
+        : { value: v, pct: percentile(all, v, m.higher), rank: all.filter((x) => (m.higher ? x > v : x < v)).length + 1, of: all.length };
     }
     // Composite axes for the radar chart.
     const sm = summaries.find((s) => s.teamNumber === team);
@@ -191,8 +201,8 @@ function buildField(matches, paths, summaries) {
     r.radar = {
       Scoring: r.score.pct,
       Auto: r.auto.pct,
-      Accuracy: r.accuracy.pct,
-      Endgame: (r.endgame.pct + r.climb.pct) / 2,
+      Accuracy: r.accuracy.pct ?? 0,
+      Endgame: ((r.endgame.pct ?? 0) + (r.climb.pct ?? 0)) / 2,
       Reliability: sm ? percentile(reliabilityAll, sm.reliability, true) : 50,
       Defense: r.defense.pct,
     };
@@ -207,23 +217,24 @@ function insights(profile, rank) {
   const fmt1 = (v) => v.toFixed(1);
   const pctS = (v) => `${Math.round(v * 100)}%`;
   const top = (id) => `top ${Math.max(1, Math.round(100 - rank[id].pct))}%`;
+  const at = (id, test) => rank[id].pct !== null && test(rank[id].pct);
   const strengths = [];
   const risks = [];
 
-  if (rank.score.pct >= 80) strengths.push(`Elite scorer — ${top('score')} at ${fmt1(profile.avg.total)} pts per match.`);
-  if (rank.auto.pct >= 80) strengths.push(`Strong autonomous (${top('auto')}): ${fmt1(profile.avg.auto)} pts on average.`);
-  if (rank.accuracy.pct >= 80) strengths.push(`Accurate shooter — ${pctS(profile.accuracy.overall)} of attempts go in (${top('accuracy')}).`);
-  if (rank.volume.pct >= 80) strengths.push(`High cycle volume: ${fmt1(profile.avg.shots)} shots per match.`);
+  if (at('score', (q) => q >= 80)) strengths.push(`Elite scorer — ${top('score')} at ${fmt1(profile.avg.total)} pts per match.`);
+  if (at('auto', (q) => q >= 80)) strengths.push(`Strong autonomous (${top('auto')}): ${fmt1(profile.avg.auto)} pts on average.`);
+  if (at('accuracy', (q) => q >= 80)) strengths.push(`Accurate shooter — ${pctS(profile.accuracy.overall)} of attempts go in (${top('accuracy')}).`);
+  if (at('volume', (q) => q >= 80)) strengths.push(`High cycle volume: ${fmt1(profile.avg.shots)} shots per match.`);
   if (profile.climb.attempts >= 2 && profile.climb.successRate >= 0.8) strengths.push(`Dependable climber — succeeds on ${pctS(profile.climb.successRate)} of attempts.`);
-  if (rank.uptime.pct >= 80 && profile.reliability.avgDown < 5) strengths.push(`Rarely down: ${pctS(profile.reliability.uptime)} uptime.`);
-  if (rank.consistency.pct >= 80 && profile.matches >= 3) strengths.push(`Very consistent — scores stay within ±${fmt1(profile.reliability.sd)} pts.`);
-  if (rank.defense.pct >= 80 && profile.defense.rating >= 2.5) strengths.push(`Effective defender (rated ${fmt1(profile.defense.rating)}/5).`);
+  if (at('uptime', (q) => q >= 80) && profile.reliability.avgDown < 5) strengths.push(`Rarely down: ${pctS(profile.reliability.uptime)} uptime.`);
+  if (at('consistency', (q) => q >= 80) && profile.matches >= 3) strengths.push(`Very consistent — scores stay within ±${fmt1(profile.reliability.sd)} pts.`);
+  if (at('defense', (q) => q >= 80) && profile.defense.rating >= 2.5) strengths.push(`Effective defender (rated ${fmt1(profile.defense.rating)}/5).`);
   if (profile.form.vsAvg > 4 && profile.matches >= 4) strengths.push(`Trending up: last 3 matches are ${fmt1(profile.form.vsAvg)} pts above their average.`);
 
-  if (rank.score.pct <= 25) risks.push(`Low scoring output (bottom ${Math.max(1, Math.round(rank.score.pct))}%): ${fmt1(profile.avg.total)} pts per match.`);
-  if (rank.accuracy.pct <= 25 && profile.avg.shots >= 3) risks.push(`Misses a lot — only ${pctS(profile.accuracy.overall)} accuracy.`);
+  if (at('score', (q) => q <= 25)) risks.push(`Low scoring output (bottom ${Math.max(1, Math.round(rank.score.pct))}%): ${fmt1(profile.avg.total)} pts per match.`);
+  if (at('accuracy', (q) => q <= 25) && profile.avg.shots >= 3) risks.push(`Misses a lot — only ${pctS(profile.accuracy.overall)} accuracy.`);
   if (profile.reliability.downMatches >= 0.34 && profile.matches >= 3) risks.push(`Breaks down often — down in ${pctS(profile.reliability.downMatches)} of matches (${fmt1(profile.reliability.avgDown)}s average).`);
-  if (rank.consistency.pct <= 25 && profile.matches >= 3) risks.push(`Swingy results: ${fmt1(profile.reliability.floor)}–${fmt1(profile.reliability.ceiling)} pts range.`);
+  if (at('consistency', (q) => q <= 25) && profile.matches >= 3) risks.push(`Swingy results: ${fmt1(profile.reliability.floor)}–${fmt1(profile.reliability.ceiling)} pts range.`);
   if (profile.climb.attempts >= 2 && profile.climb.successRate < 0.5) risks.push(`Climb is unreliable — only ${pctS(profile.climb.successRate)} of attempts succeed.`);
   if (profile.climb.attemptRate < 0.3 && profile.matches >= 3) risks.push('Rarely attempts the endgame climb.');
   if (profile.defense.defendedDelta !== null && profile.defense.defendedDelta < -4) risks.push(`Struggles against defense: ${fmt1(Math.abs(profile.defense.defendedDelta))} pts lower when defended.`);

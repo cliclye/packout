@@ -44,6 +44,8 @@ let state = {
   settings: {},
   selectedTeam: null,
   traceSeed: null,
+  // AI Trace shows either its analyses or Match film (the former Film Review page)
+  traceView: 'analyses',
   saveState: 'saved', // saved | saving | error
   toasts: [],
 };
@@ -190,7 +192,12 @@ export const store = {
 
   // -- navigation / selection
   go(page, settingsTab = 'general') {
+    // Film Review is part of AI Trace now; old links to it open Match film there.
+    if (page === 'film') return setState({ page: 'trace', traceView: 'film', settingsTab });
     setState({ page, settingsTab });
+  },
+  setTraceView(view) {
+    setState({ page: 'trace', traceView: view === 'film' ? 'film' : 'analyses' });
   },
   setTraceSeed(seed) {
     setState({ traceSeed: seed });

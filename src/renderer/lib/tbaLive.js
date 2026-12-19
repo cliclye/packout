@@ -1,3 +1,4 @@
+import { useEffect, useSyncExternalStore } from 'react';
 import { api } from '../api';
 
 const get = async (path) => {
@@ -75,7 +76,11 @@ export async function loadPriors(info, teams) {
  * load of the same event) lets refreshes reuse the previous-event ratings,
  * which never change during an event.
  */
-export async function loadEvent(key, previous = null) {
+/**
+ * Event data from TBA. `opts.priors === false` skips the previous-event ratings (one request per
+ * team, the slow part of a first load) unless they can be reused; load them with loadPriors after.
+ */
+export async function loadEvent(key, previous = null, opts = {}) {
   const [info, matches, rankings, oprs, alliances, awards, teams] = await Promise.all([
     get(`/event/${key}`).then((r) => r.data),
     get(`/event/${key}/matches`).then((r) => r.data),
@@ -87,7 +92,7 @@ export async function loadEvent(key, previous = null) {
   ]);
   const teamList = Array.isArray(teams) ? teams : [];
   const reuse = previous && previous.info?.key === key && previous.priors && typeof previous.priors === 'object';
-  const priors = reuse ? previous.priors : await loadPriors(info, teamList).catch(() => ({}));
+  const priors = reuse ? previous.priors : opts.priors === false ? null : await loadPriors(info, teamList).catch(() => ({}));
   return {
     info,
     priors,
@@ -101,8 +106,61 @@ export async function loadEvent(key, previous = null) {
   };
 }
 
-// Last event data seen this session (shared by Event Live, Game Plan and share-file export).
-export const eventMemo = { key: null, data: null };
+// Last event data seen this session (shared by Overview, Event Live, Game Plan and share-file export).
+// `error`/`errorAt` describe the last failed refresh; `loading` is true while one is in flight.
+export const eventMemo = { key: null, data: null, loading: false, error: '', errorAt: 0 };
+const memoListeners = new Set();
+let memoVersion = 0;
+let inflight = null;
+const memoChanged = () => {
+  memoVersion += 1;
+  memoListeners.forEach((f) => f());
+};
+
+/**
+ * Refreshes the shared event data (one request set at a time per event, whoever asks). Shows the
+ * results as soon as the matches are in; previous-event ratings follow in the background.
+ */
+export function refreshEvent(key, fallback = null) {
+  if (!key) return Promise.resolve(null);
+  if (inflight && inflight.key === key) return inflight.promise;
+  if (eventMemo.key !== key) Object.assign(eventMemo, { key, data: null, error: '', errorAt: 0 });
+  eventMemo.loading = true;
+  memoChanged();
+  const promise = (async () => {
+    try {
+      const d = await loadEvent(key, eventMemo.data || fallback, { priors: false });
+      if (eventMemo.key !== key) return d;
+      Object.assign(eventMemo, { data: d, error: '', errorAt: 0 });
+      if (!d.priors) {
+        loadPriors(d.info, d.teams || []).catch(() => ({})).then((priors) => {
+          if (eventMemo.key === key && eventMemo.data === d) {
+            eventMemo.data = { ...d, priors };
+            memoChanged();
+          }
+        });
+      }
+      return d;
+    } catch (e) {
+      if (eventMemo.key === key) Object.assign(eventMemo, { error: String(e.message || e).replace(/[.\s]+$/, ''), errorAt: Date.now() });
+      throw e;
+    } finally {
+      if (eventMemo.key === key) eventMemo.loading = false;
+      if (inflight && inflight.key === key) inflight = null;
+      memoChanged();
+    }
+  })();
+  inflight = { key, promise };
+  promise.catch(() => {});
+  return promise;
+}
+
+/** Subscribe to the shared event data (for useSyncExternalStore). */
+export const subscribeEvent = (f) => {
+  memoListeners.add(f);
+  return () => memoListeners.delete(f);
+};
+export const eventVersion = () => memoVersion;
 
 import { teamNum, matchLabel, matchTime, played, sortMatches } from '../../shared/tbaUtil';
 export { teamNum, matchLabel, matchTime, played, sortMatches };
@@ -137,3 +195,26 @@ export function videoLinks(m) {
 
 export const tbaMatchUrl = (m) => `https://www.thebluealliance.com/match/${m.key}`;
 export const tbaTeamUrl = (n, year) => `https://www.thebluealliance.com/team/${n}/${year}`;
+
+/**
+ * The event's live data for a view: { data, live, loading, error, errorAt, refresh }.
+ * `data` is this session's live data, else the competition's saved snapshot (`live` false), else null.
+ * Starts a load when nothing live is here yet; `refresh()` loads again.
+ */
+export function useLiveEvent(key, canLive, snapshot = null) {
+  useSyncExternalStore(subscribeEvent, eventVersion);
+  const mine = eventMemo.key === key;
+  const liveData = mine ? eventMemo.data : null;
+  useEffect(() => {
+    if (canLive && key && !(eventMemo.key === key && (eventMemo.data || eventMemo.loading))) refreshEvent(key, snapshot);
+  }, [key, canLive]);
+  return {
+    data: liveData || snapshot || null,
+    live: Boolean(liveData),
+    // nothing loaded yet but a load is coming: the effect above starts it after this render
+    loading: canLive && Boolean(key) && (mine ? eventMemo.loading : true) && !(mine && eventMemo.error && !eventMemo.loading),
+    error: mine ? eventMemo.error : '',
+    errorAt: mine ? eventMemo.errorAt : 0,
+    refresh: () => refreshEvent(key, snapshot),
+  };
+}

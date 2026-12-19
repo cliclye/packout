@@ -203,13 +203,29 @@ function saveRun(run) {
   return run;
 }
 
+/** The last tracking result of a run, saved so a finished analysis can be reviewed without tracking again. */
+const resultFile = (id) => path.join(runDir(id), 'track-result.json');
+
+function getTrackResult(id) {
+  const file = resultFile(id);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null; // unreadable: the analysis is tracked again
+  }
+}
+
 function decorate(run) {
   const dir = runDir(run.id);
   const det = path.join(dir, 'output.json');
   const cover = path.join(dir, 'cover.png');
+  const hasDetections = fs.existsSync(det);
   return {
     ...run,
-    hasDetections: fs.existsSync(det),
+    hasDetections,
+    // a saved result only counts while it was made from the current detections
+    hasResult: hasDetections && fs.existsSync(resultFile(run.id)) && fs.statSync(resultFile(run.id)).mtimeMs >= fs.statSync(det).mtimeMs,
     detectionsBytes: fs.existsSync(det) ? fs.statSync(det).size : 0,
     coverPath: fs.existsSync(cover) ? cover : null,
     videoExists: Boolean(run.videoPath && fs.existsSync(run.videoPath)),
@@ -1016,7 +1032,7 @@ async function trackRun(id, params) {
       }
     }
     updateRun(id, { tracked: { at: new Date().toISOString(), teams, startPercent: result.startPercent, autoStartFound: result.autoStartFound } });
-    return {
+    const out = {
       ok: true,
       ...result,
       frameCount: frames.length,
@@ -1024,6 +1040,12 @@ async function trackRun(id, params) {
       verify: verify ? { changes: verify.changes, unconfirmed: verify.unconfirmed, checks: verify.checks } : null,
       verifyError,
     };
+    try {
+      writeFileAtomic(resultFile(id), JSON.stringify({ ...out, savedAt: new Date().toISOString(), params: { teams, matchStart, redOnLeft } }));
+    } catch (e) {
+      console.error('Could not save the tracking result', e);
+    }
+    return out;
   } catch (e) {
     if (e.code === 'NO_START_FRAME') {
       return { ok: false, needsManualStart: true, message: e.message, leftShows: e.leftShows, rightShows: e.rightShows, amountShows: e.amountShows, frameCount: frames.length };
@@ -1049,6 +1071,6 @@ function saveCsv({ robots, dir }) {
 module.exports = {
   setEmitter, cancel, toolStatus, setupEnvironment, findPython, ytBin, ytVenv,
   listRuns, getRun, createRun, updateRun, deleteRun, importDetections, setCover,
-  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, warmupModel, warmupReader, identifyTeams, detectStart, matchFromVideo, trackRun, saveCsv,
+  ensureYtDlp, downloadForRun, downloadMatchVideo, detect, warmupModel, warmupReader, identifyTeams, detectStart, matchFromVideo, trackRun, getTrackResult, saveCsv,
   paths: { aiRoot, dataDir },
 };

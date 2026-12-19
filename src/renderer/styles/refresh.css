@@ -322,3 +322,28 @@ textarea.input { height: auto; border-radius: var(--radius-sm); padding: 12px 16
 .job-timer { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .job-timer span { display: inline-flex; align-items: center; gap: 6px; }
 .preview-frame.empty { max-width: none; margin: 0; padding: 0; border-radius: 0; }
+
+/* Stat values: final value at once, a short fade when it changes (no counting up from 0). */
+.value-in { animation: value-in 0.25s ease-out; }
+@keyframes value-in { from { opacity: 0.35; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .value-in { animation: none; } }
+/* A value that does not exist (no shots, too few matches), distinct from a real 0. */
+.na { color: var(--text-3); font-weight: 600; letter-spacing: 0.02em; cursor: help; border-bottom: 1px dotted currentColor; }
+.cell-sub { display: block; font-size: 11px; font-weight: 500; color: var(--text-3); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.low-sample { color: var(--warn); }
+
+/* AI Trace: Analyses / Match film switch, and the Match film toolbar */
+.trace-views { display: flex; justify-content: flex-start; margin-bottom: 16px; }
+.match-film-bar { justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+
+/* AI Trace steps that can't be opened yet: visibly locked, the reason shows on hover and click */
+.stepper .step.locked { opacity: .5; cursor: not-allowed; }
+.stepper .step.locked:hover { opacity: .7; }
+
+/* Overview next match: loading line and "results as of" freshness line */
+.next-loading { display: flex; align-items: center; gap: 10px; color: var(--text-2); padding: 18px 0; }
+.next-fresh { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-3); }
+.next-fresh span { flex: 1; }
+.next-fresh.stale { color: var(--warn); }
+.event-loading { display: flex; align-items: center; gap: 14px; padding: 10px 4px; }
+.event-loading div { display: flex; flex-direction: column; gap: 3px; }

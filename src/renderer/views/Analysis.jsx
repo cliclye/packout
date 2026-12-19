@@ -8,7 +8,7 @@ import { estimatedScore, byNatural, naturalNumber } from '../../shared/models';
 const METRICS = [
   { id: 'pickScore', title: 'Pick score', value: (s) => s.pickScore, fmt: (v) => fmt(v) },
   { id: 'averageScore', title: 'Avg points', value: (s) => s.averageScore, fmt: (v) => fmt(v) },
-  { id: 'efficiency', title: 'Efficiency', value: (s) => s.shootingEfficiency * 100, fmt: (v) => `${fmt(v, 0)}%` },
+  { id: 'efficiency', title: 'Accuracy', value: (s) => (s.accuracy === null ? null : s.accuracy * 100), fmt: (v) => (v === null ? 'N/A' : `${fmt(v, 0)}%`) },
   { id: 'reliability', title: 'Reliability', value: (s) => s.reliability, fmt: (v) => fmt(v, 0) },
   { id: 'defense', title: 'Defense', value: (s) => s.defenseIndex, fmt: (v) => fmt(v, 0) },
   { id: 'downtime', title: 'Downtime', value: (s) => s.averageBrokeSeconds, fmt: (v) => `${fmt(v, 0)}s` },
@@ -20,7 +20,7 @@ const COLUMNS = [
   ['matches', 'Matches', (s) => s.matchCount, (v) => v],
   ['pick', 'Pick', (s) => s.pickScore, (v) => fmt(v)],
   ['avg', 'Avg pts', (s) => s.averageScore, (v) => fmt(v)],
-  ['eff', 'Eff', (s) => s.shootingEfficiency, (v) => pct(v)],
+  ['eff', 'Acc', (s) => s.accuracy, (v) => (v === null ? 'N/A' : pct(v))],
   ['rel', 'Rel', (s) => s.reliability, (v) => fmt(v, 0)],
   ['def', 'Def', (s) => s.defenseIndex, (v) => fmt(v, 0)],
   ['climb', 'Climb', (s) => s.climbRate, (v) => pct(v)],
@@ -74,7 +74,13 @@ function Overview() {
 
   const table = useMemo(() => {
     const col = COLUMNS.find((c) => c[0] === sort.key) || COLUMNS[0];
-    return [...visible].sort((a, b) => (col[2](a) - col[2](b)) * sort.dir);
+    // Missing values (N/A) always sort last, whichever direction.
+    return [...visible].sort((a, b) => {
+      const x = col[2](a);
+      const y = col[2](b);
+      if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+      return (x - y) * sort.dir;
+    });
   }, [visible, sort]);
 
   if (summaries.length === 0) {
@@ -126,7 +132,7 @@ function Overview() {
         <div className="grid-2">
           <Card title={metric.title} subtitle="Top 12 in view">
             <BarList
-              items={[...visible].sort((a, b) => metric.value(b) - metric.value(a)).slice(0, 12).map((s) => ({ key: s.teamNumber, label: s.teamNumber, value: metric.value(s) }))}
+              items={[...visible].filter((s) => metric.value(s) !== null).sort((a, b) => metric.value(b) - metric.value(a)).slice(0, 12).map((s) => ({ key: s.teamNumber, label: s.teamNumber, value: metric.value(s) }))}
               format={metric.fmt}
               selected={team}
               onSelect={store.setSelectedTeam}
