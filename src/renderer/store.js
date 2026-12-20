@@ -288,8 +288,11 @@ export const store = {
     }, removed ? `Removed ${removed} match record(s) deleted from the phone` : '');
     return removed;
   },
-  addPathRuns(runs, message) {
-    mutateCurrent((c) => ({ ...c, paths: mergeById(c.paths, runs.map(M.normalizePathRun)) }), message || `Added ${runs.length} path(s)`);
+  addPathRuns(runs, message, opts = {}) {
+    // replacePrefix: drop earlier paths from the same source (e.g. one AI Trace analysis) that this import no longer includes
+    const keep = new Set(runs.map((r) => r.id));
+    const stale = (p) => opts.replacePrefix && String(p.id).startsWith(opts.replacePrefix) && !keep.has(p.id);
+    mutateCurrent((c) => ({ ...c, paths: mergeById(c.paths.filter((p) => !stale(p)), runs.map(M.normalizePathRun)) }), message || `Added ${runs.length} path(s)`);
   },
   removePathRuns(ids) {
     const drop = new Set(ids);

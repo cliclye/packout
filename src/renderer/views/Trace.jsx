@@ -11,6 +11,7 @@ import FieldView, { FieldLegend } from '../components/FieldView';
 import PathReplay from '../components/PathReplay';
 import { resamplePath, usablePoint } from '../../shared/pathData';
 import { byNatural } from '../../shared/models';
+import { checkTraceImport, runEventStatus } from '../../shared/traceEvent';
 
 const STEPS = [
   { id: 'source', label: 'Video' },
@@ -362,13 +363,13 @@ export default function Trace() {
       let r;
       if (srcType === 'url') {
         if (!/^https?:\/\//i.test(url.trim())) throw new Error('Paste a full http(s) video link.');
-        r = await api.ai.create({ label: `Match ${matchLabel || 'video'}`, matchNumber: matchLabel, sourceType: 'url', source: url.trim() });
+        r = await api.ai.create({ label: `Match ${matchLabel || 'video'}`, matchNumber: matchLabel, sourceType: 'url', source: url.trim(), eventKey: comp.eventKey, eventName: comp.name });
       } else if (srcType === 'file') {
         if (!filePath) throw new Error('Choose a video file first.');
-        r = await api.ai.create({ label: `Match ${matchLabel || 'video'}`, matchNumber: matchLabel, sourceType: 'file', source: filePath });
+        r = await api.ai.create({ label: `Match ${matchLabel || 'video'}`, matchNumber: matchLabel, sourceType: 'file', source: filePath, eventKey: comp.eventKey, eventName: comp.name });
       } else {
         if (!detJson) throw new Error('Choose a detections file (output.json) first.');
-        r = await api.ai.importDetections({ jsonPath: detJson, coverPath: detCover || undefined, videoPath: filePath || undefined, label: `Match ${matchLabel || 'detections'}`, matchNumber: matchLabel });
+        r = await api.ai.importDetections({ jsonPath: detJson, coverPath: detCover || undefined, videoPath: filePath || undefined, label: `Match ${matchLabel || 'detections'}`, matchNumber: matchLabel, eventKey: comp.eventKey, eventName: comp.name });
       }
       await refreshRuns();
       const seed = seedRef.current;
@@ -520,9 +521,11 @@ export default function Trace() {
   const colors = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.color])), [resampled]);
   const labels = useMemo(() => Object.fromEntries(resampled.map((r) => [r.id, r.teamNumber])), [resampled]);
 
-  // A video from another event: its teams are (mostly) not on this competition's schedule.
-  const schedTeams = new Set(comp.schedule.flatMap((m) => [...(m.redTeams || []), ...(m.blueTeams || [])].map(String)));
-  const otherEvent = Boolean(videoTeams && schedTeams.size && videoTeams.filter((t) => schedTeams.has(t)).length < 3);
+  // Analyses are shared by every competition, so before anything is imported the tracked teams
+  // are checked against this competition's schedule for that match (and the analysis' own event).
+  const importTeams = resampled.filter((r, i) => !hidden.has(r.id) && quality[i].kept > 1).map((r) => String(r.teamNumber));
+  const importCheck = result ? checkTraceImport({ runEventKey: run?.eventKey, compEventKey: comp.eventKey, schedule: comp.schedule, matchNumber: matchLabel, teams: importTeams }) : null;
+  const runEvent = run ? runEventStatus(run, comp) : null;
 
   const confirmIdentities = async (teams) => {
     const weak = teams.filter((team) => (result.verify?.checks?.[team] || 0) < 2);
@@ -537,9 +540,15 @@ export default function Trace() {
   const doImport = async () => {
     const toImport = resampled.filter((r) => r.samples.length > 1 && !hidden.has(r.id));
     if (!toImport.length) return store.toast('Nothing to import — every robot is hidden or has no path.', 'warn');
+    const check = checkTraceImport({ runEventKey: run?.eventKey, compEventKey: comp.eventKey, schedule: comp.schedule, matchNumber: matchLabel, teams: toImport.map((r) => String(r.teamNumber)) });
+    if (check.level === 'block') return store.toast(check.message, 'error');
+    if (check.level === 'warn' && !await confirmDialog({ title: 'Can’t check this match', message: `${check.message} Import into ${comp.name} anyway?`, confirmLabel: 'Import' })) return;
     if (!await confirmIdentities(toImport.map((r) => r.teamNumber))) return;
-    store.addPathRuns(toImport.map(({ raw, color, ...rest }) => rest), `AI trace imported: ${toImport.length} robot path(s)${matchLabel ? ` for match ${matchLabel}` : ''}`);
-    api.ai.update(run.id, { matchNumber: matchLabel }).catch(() => {});
+    store.addPathRuns(toImport.map(({ raw, color, ...rest }) => rest), `AI trace imported: ${toImport.length} robot path(s)${matchLabel ? ` for match ${matchLabel}` : ''}`, { replacePrefix: `ai:${run.id}:` });
+    // Remember which competition this analysis belongs to (older analyses had none).
+    const patch = { matchNumber: matchLabel };
+    if (!run.eventKey && comp.eventKey) Object.assign(patch, { eventKey: comp.eventKey, eventName: comp.name });
+    api.ai.update(run.id, patch).then((fresh) => { setRun((cur) => (cur && cur.id === fresh.id ? fresh : cur)); refreshRuns(); }).catch(() => {});
     setImported(true);
     store.toast(`Imported ${toImport.length} path${toImport.length === 1 ? '' : 's'} into ${comp.name}`, 'success');
   };
@@ -981,16 +990,19 @@ export default function Trace() {
             <Field label="Match number">
               <input className="input" list="trace-matches" value={matchLabel} onChange={(e) => { setMatchLabel(e.target.value); setImported(false); }} placeholder="e.g. 12" />
             </Field>
-            {otherEvent && !imported && (
-              <div className="notice warn">
-                This video{videoMatch.match ? ` (${videoMatch.match.label})` : ''} looks like a different event: most of its teams are not on {comp.name}’s schedule. Importing adds these paths to {comp.name} anyway.
+            {importCheck && importCheck.level !== 'ok' && !imported && (
+              <div className={'notice ' + (importCheck.level === 'block' ? 'error' : 'warn')} role={importCheck.level === 'block' ? 'alert' : undefined}>
+                {importCheck.level === 'block' ? 'Can’t import into ' + comp.name + ': ' : ''}{importCheck.message}
+                {importCheck.suggest && String(importCheck.suggest) !== String(matchLabel).trim() && (
+                  <> <button type="button" className="link-btn" onClick={() => { setMatchLabel(String(importCheck.suggest)); setImported(false); }}>Use match {importCheck.suggest}</button></>
+                )}
               </div>
             )}
             {imported ? (
               <div className="notice ok">Imported into {comp.name}. Open <button type="button" className="link-btn" onClick={() => store.setTraceView('film')}>Match film</button> or a team’s profile to see it.</div>
             ) : null}
             <div className="row" style={{ flexWrap: 'wrap' }}>
-              <Button variant="primary" icon="check" disabled={!visibleCount || busy} onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
+              <Button variant="primary" icon="check" disabled={!visibleCount || busy || importCheck?.level === 'block'} title={importCheck?.level === 'block' ? importCheck.message : undefined} onClick={doImport}>{imported ? 'Import again' : `Import into ${comp.name.length > 22 ? 'competition' : comp.name}`}</Button>
               <Button icon="file" disabled={!visibleCount || busy} onClick={exportCsvs}>Export visible CSVs…</Button>
               <Button variant="ghost" icon="arrowLeft" onClick={() => setStep('track')}>Adjust</Button>
             </div>
@@ -1036,13 +1048,18 @@ export default function Trace() {
           }
         />}
         <Stepper step={step} reach={reach} onGo={setStep} busy={busy} run={run} />
+        {run && runEvent?.state === 'other' && (
+          <div className="notice warn" style={{ marginBottom: 14 }}>
+            This analysis was made for {run.eventName || runEvent.eventKey || 'a different competition'}{runEvent.guessed ? ' (going by the teams it tracked)' : ''}. You can review it here, but it can’t be imported into {comp.name}.
+          </div>
+        )}
         {step === 'track' && run?.tracked && !run.hasResult && !result && (
           <div className="notice" style={{ marginBottom: 14 }}>This analysis was tracked {run.tracked.at ? `on ${new Date(run.tracked.at).toLocaleString()}` : 'earlier'}, before Packout kept tracking results. Track robots once more to review and import it; from then on it opens straight to Review &amp; import.</div>
         )}
         {step === 'source' && (
           <div className={runs.length ? 'trace-start' : 'trace-start solo'}>
             {sourcePanel}
-            {runs.length > 0 && <TraceLibrary runs={runs} openRun={openRun} removeRun={removeRun} when={when}/>}
+            {runs.length > 0 && <TraceLibrary runs={runs} openRun={openRun} removeRun={removeRun} when={when} comp={comp}/>}
           </div>
         )}
         {step === 'process' && processPanel}

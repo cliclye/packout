@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, mediaUrl } from '../api';
 import { store, useCurrent } from '../store';
-import { Badge, Button, Card, Empty, Icon, NA, Progress, Segmented, fmt, pct } from './ui';
+import { Badge, Button, Card, Empty, Icon, NA, Progress, Segmented, confirmDialog, fmt, pct } from './ui';
 import FieldView from './FieldView';
 import { byNatural, climbLabel, estimatedScore, naturalNumber, shootingEfficiency, totalAttempts } from '../../shared/models';
+import { misfiledAiPaths } from '../../shared/traceEvent';
 
 const RED_SHADES = ['#ff5a5f', '#ff8a5f', '#ffb05f'];
 const BLUE_SHADES = ['#4d8dff', '#4dc9ff', '#8d7dff'];
@@ -58,12 +59,28 @@ export default function MatchFilm() {
     return [...new Set(t)];
   }, [scheduled, records.length, match]);
 
+  // AI paths filed under a match their team didn't play (imported from another event's video
+  // before imports were checked). They are never drawn; the notice lets you remove them.
+  const misfiled = useMemo(() => misfiledAiPaths(comp), [comp.paths, comp.schedule]);
+  const misfiledIds = useMemo(() => new Set(misfiled.flatMap((g) => g.ids)), [misfiled]);
+
   // Paths tagged with this match, otherwise any path we have for these teams.
   const runs = useMemo(() => {
-    const exact = comp.paths.filter((p) => p.matchNumber && naturalNumber(p.matchNumber) === naturalNumber(match));
+    const usable = comp.paths.filter((p) => !misfiledIds.has(p.id));
+    const exact = usable.filter((p) => p.matchNumber && naturalNumber(p.matchNumber) === naturalNumber(match));
     if (exact.length) return exact;
-    return comp.paths.filter((p) => teams.includes(p.teamNumber));
-  }, [comp.paths, match, teams]);
+    return usable.filter((p) => teams.includes(p.teamNumber));
+  }, [comp.paths, match, teams, misfiledIds]);
+
+  const removeMisfiled = async (g) => {
+    const ok = await confirmDialog({
+      title: `Remove ${g.ids.length} path${g.ids.length === 1 ? '' : 's'} from match ${g.matchNumber}?`,
+      message: `These AI paths are for ${[...new Set(g.teams)].join(', ')}, but match ${g.matchNumber} at ${comp.name} is ${g.scheduled.join(', ')}. They were most likely imported from another event's video. The AI Trace analysis itself is kept.`,
+      confirmLabel: 'Remove paths',
+      danger: true,
+    });
+    if (ok) store.removePathRuns(g.ids);
+  };
   const { colors, labels } = useMemo(() => {
     const c = {};
     const l = {};
@@ -133,6 +150,18 @@ export default function MatchFilm() {
           <span className="muted">Match video with its scouting rows and imported robot paths</span>
           <select className="select" value={match} onChange={(e) => setMatch(e.target.value)} aria-label="Match">{matchNumbers.map((m) => <option key={m} value={m}>Match {m}</option>)}</select>
         </div>
+        {misfiled.map((g) => (
+          <div key={g.runId + g.matchNumber} className="notice warn misfiled-paths" role="alert">
+            <span>
+              {g.ids.length} AI path{g.ids.length === 1 ? '' : 's'} filed under match {g.matchNumber} {g.ids.length === 1 ? 'is' : 'are'} for teams that didn’t play it
+              ({[...new Set(g.teams)].join(', ')}). {g.ids.length === 1 ? 'It' : 'They'} probably came from another event’s video, so {g.ids.length === 1 ? 'it is' : 'they are'} hidden here.
+            </span>
+            <span className="row">
+              {naturalNumber(match) !== g.matchNumber && <Button size="sm" variant="ghost" onClick={() => setMatch(String(g.matchNumber))}>Show match {g.matchNumber}</Button>}
+              <Button size="sm" icon="trash" onClick={() => removeMisfiled(g)}>Remove…</Button>
+            </span>
+          </div>
+        ))}
         <div className="grid-main">
           <div className="col">
             <Card>

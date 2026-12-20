@@ -251,11 +251,14 @@ function newId() {
   return 'run_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-function createRun({ label, matchNumber, sourceType, source }) {
+function createRun({ label, matchNumber, sourceType, source, eventKey, eventName }) {
   const run = {
     id: newId(),
     label: label || '',
     matchNumber: matchNumber || '',
+    // The competition this analysis is for, so it can't be imported into another event.
+    eventKey: String(eventKey || '').trim().toLowerCase(),
+    eventName: eventName || '',
     createdAt: new Date().toISOString(),
     sourceType, // 'url' | 'file'
     source: source || '',
@@ -279,7 +282,7 @@ function deleteRun(id) {
 }
 
 /** Adopts a detector output.json (+ optional cover frame / video) produced elsewhere, e.g. by scouting-ai itself. */
-function importDetections({ jsonPath, coverPath, videoPath, label, matchNumber }) {
+function importDetections({ jsonPath, coverPath, videoPath, label, matchNumber, eventKey, eventName }) {
   if (!jsonPath || !fs.existsSync(jsonPath)) throw new Error('Detections file not found.');
   const sample = fs.readFileSync(jsonPath, 'utf8');
   let data;
@@ -295,6 +298,8 @@ function importDetections({ jsonPath, coverPath, videoPath, label, matchNumber }
   const run = createRun({
     label: label || path.basename(path.dirname(jsonPath)),
     matchNumber,
+    eventKey,
+    eventName,
     sourceType: videoPath ? 'file' : 'detections',
     source: videoPath || jsonPath,
   });
