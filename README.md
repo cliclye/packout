@@ -1,336 +1,375 @@
-# Packout - FRC Scouting Workstation
+<div align="center">
 
-A complete FIRST Robotics Competition scouting workstation for data analysis, alliance picklists, match video review, and computer vision AI robot tracking.
+<img src="assets/icon.png" width="96" alt="Packout icon" />
 
-![Packout](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
+# Packout
+
+**An FRC scouting workstation: scouting data, live event data, game plans, picklists and AI robot tracking from match video, all in one desktop app.**
+
+[![Latest release](https://img.shields.io/github/v/release/cliclye/packout?label=download&color=3d5afe)](https://github.com/cliclye/packout/releases/latest)
+![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+
+[Download](#download) · [Quick start](#quick-start) · [Features](#features) · [AI Trace](#ai-trace-robot-paths-from-match-video) · [FAQ](#troubleshooting)
+
+<img src="docs/screenshots/overview.jpg" alt="Packout Overview page" width="100%" />
+
+</div>
+
+---
 
 ## Download
 
-Grab the latest installer from the **[Releases page](https://github.com/cliclye/packout/releases/latest)**:
+Get the latest version from the **[Releases page](https://github.com/cliclye/packout/releases/latest)**.
 
-| Platform | File |
-| --- | --- |
-| macOS (Apple Silicon) | `Packout-<version>-arm64.dmg` — open it and drag Packout to Applications |
-| Windows | `Packout-<version> Setup.exe` — run the installer |
+| Platform | File | How to install |
+| --- | --- | --- |
+| **macOS** (Apple Silicon) | `Packout-<version>-arm64.dmg` | Open it and drag **Packout** into **Applications** |
+| **Windows** (64-bit) | `Packout-<version>.Setup.exe` | Run it; Packout installs and opens by itself |
 
-The app is unsigned, so macOS may say it can't verify the developer: right-click the app → **Open** the first time
-(or allow it in System Settings → Privacy & Security). Windows SmartScreen: **More info → Run anyway**.
+> **First launch:** the app isn't code-signed yet.
+> - **macOS:** if it says it can't verify the developer, right-click Packout → **Open**, or go to **System Settings → Privacy & Security → Open Anyway**.
+> - **Windows:** if SmartScreen appears, click **More info → Run anyway**.
 
-Installers are built by GitHub Actions whenever a `v*` tag is pushed (`git tag v1.0.1 && git push --tags`).
+**Updates are automatic.** Packout checks GitHub for new versions and offers to install them. You can also click **Settings → Updates → Check now**.
+
+---
+
+## Quick start
+
+1. **Install and open Packout.** A short welcome tour checks what's on your computer.
+2. **Create a competition.** Click **New competition**, search The Blue Alliance for your event (for example `pacific northwest` or `2026pncmp`) and click **Create competition**. The match schedule comes with it.
+3. **Add your keys** under **Settings → Team & event data**:
+   - **Your team number** highlights your matches everywhere.
+   - **The Blue Alliance key** (free at [thebluealliance.com/account](https://www.thebluealliance.com/account)) gives you live scores, rankings and predictions.
+4. **Bring in scouting data** from **Sync → Import & sync**: plug in scouting phones over USB, drop in a folder of files, or open a `.packout` file from another team. Want to look around first? Click **Load demo data**.
+5. **Use it at the event:** check **Event live** for scores, open **Game plan** before each match, and build your **Picklist** before alliance selection.
+
+Each competition is its own workspace, so scouting data, schedules, videos, paths and picklists never mix between events. Switch competitions with the menu in the top-right corner.
+
+---
 
 ## Features
 
-- **Dashboard**: Overview of team rankings, efficiency, reliability, and data health
-- **Picklist**: Customizable alliance selection strategies with multiple scoring models
-- **Teams**: Deep-dive team statistics, pit data, and AI robot movement paths
-- **Film Review**: Match footage review with synchronized scouting data and AI path tracing
-- **Analysis**: Visual data comparison, scatter plots, and metric leaderboards
-- **AI Analysis**: Computer vision robot tracking and automated trajectory extraction
-- **Pit Scouting**: Robot chassis specifications, mechanisms, and inspection notes
-- **Sync**: ADB phone transfer, folder monitoring, and dataset management
-- **Competition Workspaces**: Separate data workspaces for each competition with easy switching
+| | |
+| --- | --- |
+| [**Overview**](#overview) | What's next for your team, top teams, data health and quick actions |
+| [**Event live**](#event-live) | Live schedule, scores, rankings, OPR, alliances, awards and match videos from The Blue Alliance |
+| [**Predictions**](#predictions) | Win chance for every match, matchup simulator, projected rankings, with its accuracy shown |
+| [**Game plan**](#game-plan) | A plan for your next match: partners, opponents, risks, queuing times |
+| [**Picklist**](#picklist) | Rank teams with two blended strategies, track picks live, optional AI assistant |
+| [**Teams, Deep dive, Compare, Charts**](#teams) | Every scouted stat, per team and across the event |
+| [**Pit scouting**](#pit-scouting) | Robot specs, photos and notes, exportable to PDF |
+| [**AI Trace**](#ai-trace-robot-paths-from-match-video) | Turns match video into robot paths, identifying each robot by its bumper number |
+| [**Match film**](#match-film) | Match video next to its scouting rows and robot paths |
+| [**Import & sync**](#import--sync) | Phones over USB, folders, schedules, and sharing with other teams |
 
-## Prerequisites
+Light and dark mode both follow your system, or you can choose one in **Settings → Appearance**.
 
-### Required Software
+<img src="docs/screenshots/overview-dark.jpg" alt="Packout in dark mode" width="100%" />
 
-- **Node.js** (v22 or higher): [Download here](https://nodejs.org/)
-- **npm** (comes with Node.js)
-- **Git**: [Download here](https://git-scm.com/)
+---
 
-### Optional Dependencies (for full functionality)
+### Overview
 
-- **ADB** (Android Debug Bridge) - For phone data transfer
-  - Windows: Download from [Android Studio](https://developer.android.com/studio)
-  - macOS: `brew install android-platform-tools`
-- **Python 3.9–3.12** - For AI path tracing (the detector packages install from inside the app)
-  - Windows: Download from [python.org](https://www.python.org/downloads/)
-  - macOS: `brew install python@3.12`
-- **yt-dlp** - For video downloading
-  - Windows: Download from [yt-dlp GitHub](https://github.com/yt-dlp/yt-dlp)
-  - macOS: `brew install yt-dlp`
+The home page answers "what now?":
+- **Your next match**, with a countdown. When your team has nothing left on the schedule it says so instead of showing an old match.
+- **Top teams** by pick score, average estimated score per match, and shooting efficiency.
+- **Matches still to scout**, the latest scouting notes, and scouting coverage.
+- **Quick actions** to jump to Game plan, AI Trace, Picklist or Import.
 
-## Installation
+A setup checklist shows on the first run until your team number, Blue Alliance key, schedule and scouting data are in.
 
-### Windows
+### Event live
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/cliclye/packout.git
-   cd packout
-   ```
+Everything you'd check on The Blue Alliance, without leaving the app. It refreshes every 30 seconds.
 
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
+<img src="docs/screenshots/event-live.jpg" alt="Event live page" width="100%" />
 
-3. **Run the app**
-   ```bash
-   npm start
-   ```
+- **Matches:** every match with alliances, scores and winners. Filter by round or team, or show only your team's matches.
+- **One click from any match** to **Watch** its video, open it in **Match film**, or start an **AI Trace**.
+- **Rankings, OPR / DPR / CCWM, alliances and playoff bracket, awards**, cross-referenced with your own scouting.
+- If Blue Alliance data is loading, out of date or fails to load, it says so clearly and offers **Retry**.
 
-4. **Build for distribution** (optional)
-   ```bash
-   npm run make
-   ```
-   The built app will be in the `out/` directory.
+### Predictions
 
-### macOS
+<img src="docs/screenshots/predictions.jpg" alt="Predictions tab" width="100%" />
 
-1. **Clone the repository**
-   ```bash
-   git clone https://github.com/cliclye/packout.git
-   cd packout
-   ```
+- **Win chance** for every upcoming match, with projected scores.
+- **Matchup simulator:** pick any six teams and see who would win.
+- **Projected qualification finish:** expected wins and top-8 chances from 2,000 simulated runs of the remaining schedule.
+- **Honest accuracy:** every played match is predicted using only the matches before it, and the app shows how often that was right (about 70–83% on 2025 events using Blue Alliance data alone).
+- Ratings blend your **scouting data**, when you have it, with an OPR fitted to Blue Alliance scores.
 
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
+### Game plan
 
-3. **Run the app**
-   ```bash
-   npm start
-   ```
+Pick your team and a match (your next one by default) for a plan built from the other five teams' data.
 
-4. **Build for distribution** (optional)
-   ```bash
-   npm run make
-   ```
-   The built app will be in the `out/` directory.
+<img src="docs/screenshots/game-plan.jpg" alt="Game plan page" width="100%" />
 
-## Setup
-
-### First Run
-
-1. **Onboarding**: The app will guide you through initial setup
-   - Welcome screen
-   - Dependency check (ADB, Python, yt-dlp, ffmpeg)
-   - Ready to start
-
-2. **Create a Competition**
-   - Click "+ New Competition" at the top
-   - Select an event from the Blue Alliance dropdown
-   - Confirm to add the competition
-
-3. **Configure API Keys** (in Settings)
-   - **Roboflow API Key**: Required for AI robot detection
-     - Get your key at [roboflow.com](https://roboflow.com/)
-   - **Blue Alliance API Key**: Required for schedule fetching
-     - Get your key at [thebluealliance.com/account](https://www.thebluealliance.com/account)
-
-### Data Import
-
-There are several ways to import scouting data:
-
-1. **Load Sample Data**: Click "Load Sample Data" in the Dashboard or Sync page
-2. **Import from Folder**: Use the "Choose Folder" button in the Sync page
-3. **ADB Phone Transfer**: Connect an Android phone and click "Start ADB Phone Transfer"
-4. **Rescan Documents**: Click "Rescan Documents" to scan default folders
-
-### Fetch Match Schedule
-
-1. Go to **Settings**
-2. Ensure you have a competition selected with an event key
-3. Enter your Blue Alliance API key
-4. Click "Fetch Event Schedule"
-
-## Usage
-
-### Competition Workspaces
-
-- **Switch Competitions**: Use the dropdown at the top to switch between competitions
-- **Create New**: Click "+ New Competition" and select from Blue Alliance events
-- **Delete Competition**: Click "Delete" to remove the current competition (with confirmation)
-- Each competition has its own isolated data workspace
-
-### Dashboard
-
-- View top 10 teams by pick score
-- Check data health and risk metrics
-- See upcoming matches from the schedule
+- **Win chance** and the full alliance layout.
+- **Overall advice:** who to defend, who should play defense, and where you can gain points.
+- **Auto, teleop and endgame outlook** with numbers.
+- **Risks:** partners that break down often, shaky climbs.
+- **Opponent tendencies:** start positions and heatmaps from AI Trace paths.
+- **A notes box** saved with the competition.
+- **Unscouted teams** fall back to their Blue Alliance rank, record and OPR, and are flagged so you know to scout them.
+- **Queuing with FRC Nexus (optional):** add a free key from [frc.nexus/api](https://frc.nexus/api) in **Settings** to see your driver station (Red 1–3 / Blue 1–3) and when to queue, go on deck and go on field, with live "now queuing" status. This works only at events that run queuing through Nexus.
 
 ### Picklist
 
-- Customize Pick 1 and Pick 2 strategies
-- Choose from: Balanced, Scoring, Defense, Reliability, Endgame
-- View team rankings with strategy scores
-- Export picklist to CSV
+<img src="docs/screenshots/picklist.jpg" alt="Picklist page" width="100%" />
+
+- **Blend two strategies,** one for your first pick and one for your second: Scoring, Defense, Reliability, Endgame or Balanced.
+- **Track alliance selection live:** mark teams as taken and fill in your captain and picks.
+- Click any team for its profile without leaving the list.
+- **Export CSV** to print or share.
+- **Assistant (optional):** chat about your picklist with OpenAI or Anthropic models. Add your own API key in **Settings → Picklist assistant**.
 
 ### Teams
 
-- Browse all teams with detailed metrics
-- View pit specifications
-- See AI robot movement paths
-- Check match history
+<img src="docs/screenshots/teams.jpg" alt="Teams page" width="100%" />
 
-### Film Review
+- **Teams:** every team ranked by pick score, average points or number. Each team has its own profile with reliability, accuracy, defense, consistency and score by match. **Export match PDF** prints it all.
+- **Deep dive:** one team in detail. Points by phase per match, a percentile radar against the field, scoring breakdown, climb success, uptime and defense, form trend, automatically written strengths and watch-outs, and, with AI paths, distance, speed and where the robot drives.
+- **Compare:** up to four teams on one radar, with every metric side by side.
+- **Charts:** event leaderboards, reliability vs. scoring, and role mix.
 
-- Select a match to review
-- Download videos from YouTube (requires yt-dlp)
-- Import local video files
-- Jump to key timestamps (Auto, Teleop, Endgame)
-- View synchronized scouting data
+<table>
+<tr>
+<td><img src="docs/screenshots/deep-dive.jpg" alt="Deep dive" /></td>
+<td><img src="docs/screenshots/compare.jpg" alt="Compare" /></td>
+</tr>
+<tr>
+<td align="center"><b>Deep dive</b></td>
+<td align="center"><b>Compare</b></td>
+</tr>
+</table>
 
-### Event Live
+<img src="docs/screenshots/charts.jpg" alt="Charts" width="100%" />
 
-Everything you'd check on The Blue Alliance, inside the app (uses your TBA API key and the
-competition's event key; refreshes every 30s with ETag caching):
+**Stats you can trust:**
+- **N/A instead of fake zeros:** missing data shows as N/A, not 0. Accuracy with no shots attempted is N/A, while a team that missed every shot shows a real 0%.
+- **Low-sample warnings:** consistency needs at least 3 matches, and teams with fewer are marked **low sample**.
+- **Sample counts** next to stats, for example "26/34 shots".
 
-- **Matches** – schedule, next-up with countdown, scores and winners, filter by round / team / "only my team"
-- **Videos** – watch a match, send it to Film Review, or start an AI Trace from it in one click
-- **Predictions** – our own Statbotics-style model: win probability on every upcoming match
-  (and on the Next-up card), projected scores, a matchup simulator, and projected qualification
-  finish (expected wins and top-8 odds from 2,000 simulated runs of the remaining schedule).
-  Ratings blend your **scouting** data (when you have it) with a regularised OPR fitted to **TBA** scores,
-  and work from TBA alone otherwise. Accuracy is measured blind (leave-one-out) and shown in the app —
-  roughly 70–83% of matches called correctly on 2025 events using TBA data only.
-- **Rankings, OPR/DPR/CCWM, alliances & playoff bracket, awards** – cross-referenced with your own scouting (pick score, average points)
+### Pit scouting
 
-### Share a competition
+<img src="docs/screenshots/pit-scouting.jpg" alt="Pit scouting page" width="100%" />
 
-**Sync & Import → Share with another Packout** exports one `.packout` text file with everything you see:
-scouting records, pit profiles *with photos*, AI paths, schedule, notes and a snapshot of the Blue Alliance data.
-Anyone running Packout can import it — merge it into their competition or add it as a new one — no server needed.
+Robot drivetrain, intake, launcher, terrain, size, photos and notes from your pit scouts. You can search and filter by drivetrain, and **Export PDF** makes a printable sheet.
 
-### Game Plan
+---
 
-Pick your team (say 1294) and a match — by default its next one — and get a plan built from
-the opponents' and partners' data: win probability, who to defend and who should defend,
-auto / teleop / endgame outlook with numbers, risks (breakdown-prone partners, shaky climbs),
-opponent start-lane tendencies and heatmaps from AI paths, and a notes box saved with the competition.
-Teams nobody has scouted fall back to TBA rank, record and OPR, and are flagged so you can scout them live.
+## AI Trace: robot paths from match video
 
-**Queue & field position (FRC Nexus):** add a free key from [frc.nexus/api](https://frc.nexus/api) under Settings → FRC Nexus and the plan
-shows your driver station (Red 1/2/3 or Blue 1/2/3), the whole alliance layout, and when to queue, go on deck, go on field and start,
-with live "now queuing" status and event announcements (refreshed every 20 s). Only events that run queuing through Nexus have data.
-Queue data from [frc.nexus](https://frc.nexus).
+AI Trace watches a match video and draws where each of the six robots drove. It reads bumper numbers to keep each path labelled with the right team. Everything runs on your own computer.
 
-### Analysis
+**What you need:**
+- **Python 3.9–3.12.** Packout sets up its own private AI environment the first time you use AI Trace.
+- **A Roboflow API key** (free at [roboflow.com](https://roboflow.com/)), added in **Settings → AI Trace & YouTube**.
+- **yt-dlp** for downloading videos. Packout installs it and keeps it up to date for you.
 
-- **Overview** – league leaderboards, scatter plots and role mix, filterable by team or match.
-- **Team deep dive** – everything derivable from the scouting data already collected:
-  points by phase per match, accuracy trends, climb success by level, uptime and
-  defense impact, consistency/floor/ceiling, form trend, percentile radar vs the
-  field, auto-generated strengths and watch-outs, and (with AI paths) distance,
-  speed and field-position stats.
-- **Compare** – overlay up to four teams on one radar and see every metric side by side.
+### 1. Video
 
-### AI Trace
+Find a match on The Blue Alliance (**Find videos**), paste a YouTube, Twitch or direct video link, or choose a video file. The best footage is a wide, high-angle view of the whole field.
 
-Turns match video into robot paths using the same tracker as `scouting-ai`
-(`src/main/scout.js` is a line-for-line port of `AIScout`, verified to produce
-identical output to the Java version — see `test/scout.test.js`).
+<img src="docs/screenshots/ai-trace-video.jpg" alt="AI Trace: choose a video" width="100%" />
 
-1. **Source** – video link, local file, or an existing detector `output.json`.
-2. **Download & detect** – yt-dlp downloads 720p; the Roboflow detector runs in a
-   private Python environment (installed from the page, needs Python 3.9–3.12 and
-   your Roboflow key in Settings).
-3. **Calibrate & track** – drag the four field corners on the preview frame, enter
-   the teams (closest to camera first) and optionally the teleop start time.
-4. **Review & import** – preview all six paths, then import into the competition
-   (or export AIScout-format CSVs).
+### 2. Detection
 
-Analyses are kept per match, so you can re-track with a better calibration
-without repeating the slow stages.
+Packout downloads the video and finds every robot in every frame. It also reads bumper text once per video, so later re-tracking is fast. A timer shows how long it has been running and roughly how much is left.
 
-### Sync
+<img src="docs/screenshots/ai-trace-detection.jpg" alt="AI Trace: detection" width="100%" />
 
-- Load sample data
-- Start/stop ADB phone transfer
-- Import from custom folders
-- Rescan default document folders
-- View import log
+### 3. Field & teams
 
-## Configuration Files
+- **Calibrate the field:** drag the four yellow corner dots onto the field corners.
+- **Fill in the teams:** click **Fill in from video** and Packout reads the bumper numbers and places each team. When a robot never appears, it marks that team as a **no-show** instead of guessing.
+- **Match start:** found automatically, from robots starting to move or the clock on the score overlay.
 
-### Data Storage
+<img src="docs/screenshots/ai-trace-field.jpg" alt="AI Trace: field calibration and teams" width="100%" />
 
-- Everything is stored in the app's user-data folder (`workspace.json`), not localStorage
-- Each competition is its own workspace; use Sync → Backup to export one
+### 4. Review & import
 
-### API Keys
+- **Track robots** follows all six robots through the match.
+- **Bumper check:** about every 10 frames, Packout checks each robot's bumper number. If a robot leaves the view and comes back, its label stays with the right robot.
+- **Unconfirmed stretches** are marked with "?" and left out of imports.
+- **Track quality** shows, per team, how much of its path was seen, estimated or left out.
 
-- Roboflow API key: Stored in localStorage
-- Blue Alliance API key: Stored in localStorage
-- Can be updated in Settings at any time
+Review the result as **Paths**, a **Heatmap** of where robots spent their time, or a **Replay** synced to the video. Then click **Import into competition**.
+
+<img src="docs/screenshots/ai-trace-review.jpg" alt="AI Trace: review tracked paths" width="100%" />
+
+<table>
+<tr>
+<td><img src="docs/screenshots/ai-trace-heatmap.jpg" alt="Heatmap view" /></td>
+<td><img src="docs/screenshots/ai-trace-replay.jpg" alt="Replay view" /></td>
+</tr>
+<tr>
+<td align="center"><b>Heatmap</b></td>
+<td align="center"><b>Replay</b></td>
+</tr>
+</table>
+
+**Safeguards:**
+- **Saved results:** analyses are saved on your computer, and a tracked analysis reopens straight on **Review & import**.
+- **Wrong-event check:** each analysis remembers which competition it belongs to, and Packout checks the tracked teams against that match on the schedule. You can't import one event's video into another event's match by mistake.
+- **Suggested match:** if the teams played together in a different match, Packout suggests that one.
+
+### Match film
+
+Watch a match video next to its scouting rows and imported robot paths, drawn up to the current video time. Use **Jump to** to skip to Auto, Teleop or Endgame. You can link a video with a link or a file, or straight from **Event live**.
+
+<img src="docs/screenshots/match-film.jpg" alt="Match film" width="100%" />
+
+---
+
+## Import & sync
+
+<img src="docs/screenshots/import-sync.jpg" alt="Import & sync page" width="100%" />
+
+- **Scouting phones (USB):** turn on USB debugging on each phone, plug it in and click **Start**. Packout pulls new match and pit files automatically. This needs `adb` ([Android platform-tools](https://developer.android.com/tools/releases/platform-tools); on macOS: `brew install android-platform-tools`).
+- **Import files:** drop in folders or files (match and pit JSON, path CSVs and videos), or rescan the default folders. You can also have Packout import from them automatically on launch.
+- **Match schedule:** fetch it from The Blue Alliance with your event key, or use the bundled one.
+- **Share with another Packout:** **Export share file…** makes one `.packout` file with scouting data, pit photos, AI paths, schedule, notes and Blue Alliance data. Send it by AirDrop, email or chat. The other team clicks **Import share file…** to merge it into their competition or add it as a new one. No account or server needed.
+- **Data tools:** back up a competition, remove demo data, or clear paths or scouting data, with a confirmation first.
+
+---
+
+## Settings
+
+<img src="docs/screenshots/settings.jpg" alt="Settings page" width="100%" />
+
+| Section | What's there |
+| --- | --- |
+| **Appearance & updates** | Light / dark / match system, automatic update checks, welcome tour |
+| **Team & event data** | Your team number, The Blue Alliance key, FRC Nexus key |
+| **AI Trace & YouTube** | Roboflow key, detection speed (Auto / Best quality / Fast), YouTube sign-in cookies if videos are blocked |
+| **Picklist assistant** | Optional OpenAI or Anthropic key and model |
+| **Installed tools** | Status of Python, the AI packages, yt-dlp, ffmpeg and adb, with a **Re-check** button |
+
+Keys are stored only on your computer, in Packout's settings file.
+
+---
+
+## Where your data lives
+
+Everything is saved on your computer in Packout's app-data folder:
+
+| | Location |
+| --- | --- |
+| macOS | `~/Library/Application Support/Packout/` |
+| Windows | `%APPDATA%\Packout\` |
+
+- `workspace.json` holds all competitions, and `workspace.json.bak` is the previous save.
+- `ai/runs/` holds AI Trace analyses: videos, detections and tracking results.
+
+Updating Packout keeps all of this. To move a competition to another computer, use **Share with another Packout**.
+
+---
 
 ## Troubleshooting
 
-### App won't start
+<details>
+<summary><b>"No upcoming matches" or old scores on Event live</b></summary>
 
-- Ensure Node.js v22+ is installed: `node --version`
-- Delete `node_modules` and reinstall: `rm -rf node_modules && npm install`
-- Check for port conflicts (default: 3000)
+Check your Blue Alliance key in **Settings**, then click **Retry** or **Refresh**. If the badge says **Not updated for N min**, Packout couldn't reach The Blue Alliance and is showing the last data it got.
+</details>
 
-### ADB not detected
+<details>
+<summary><b>Video download fails</b></summary>
 
-- Ensure ADB is installed and in your PATH
-- macOS: `brew install android-platform-tools`
-- Windows: Add Android SDK platform-tools to PATH
-- Test with: `adb devices`
+- Make sure the link opens in a browser.
+- If YouTube blocks downloads, add sign-in cookies in **Settings → AI Trace & YouTube**.
+- Packout updates yt-dlp automatically, so retrying later often works.
+- You can also download the video yourself and use **Video file**.
+</details>
 
-### Video download fails
+<details>
+<summary><b>AI Trace says the detector isn't ready</b></summary>
 
-- Ensure yt-dlp is installed: `yt-dlp --version`
-- Check video URL is valid
-- Verify network connection
+- Install Python 3.9–3.12. On macOS: `brew install python@3.12`. On Windows: get it from [python.org](https://www.python.org/downloads/) and tick "Add to PATH".
+- Install the AI packages from the AI Trace page, and check your Roboflow key in **Settings**.
+- **Settings → Installed tools → Re-check** shows what's missing.
+</details>
 
-### AI analysis fails
+<details>
+<summary><b>Paths are labelled with the wrong teams</b></summary>
 
-- Ensure Python 3 is installed: `python3 --version`
-- Install the detector packages from the AI Trace page (Python 3.9–3.12 required)
-- Check Roboflow API key is valid
-- Verify scouting-ai directory exists
+- On **Field & teams**, make sure the corners are on the field corners and that **Red on left / Blue on left** matches the video.
+- Click **Fill in from video** again, then track again.
+- On the review step, labels with "?" weren't confirmed by a bumper read and won't be imported.
+</details>
 
-### Data not persisting
+<details>
+<summary><b>Can't import an analysis: "made for a different competition"</b></summary>
 
-- Check browser localStorage is enabled
-- Check for localStorage quota limits
-- Clear app data and re-import
+The teams in that video didn't play that match at the competition you have open. Switch to the right competition, or use the suggested match number if Packout offers one.
+</details>
 
-## Development
+<details>
+<summary><b>Phones aren't detected</b></summary>
 
-### Project Structure
+Install `adb` (see [Import & sync](#import--sync)), turn on USB debugging on the phone, accept the "Allow USB debugging" prompt on the phone, and check with `adb devices`.
+</details>
+
+---
+
+## Building from source
+
+You need [Node.js](https://nodejs.org/) 22 or newer and Git.
+
+```bash
+git clone https://github.com/cliclye/packout.git
+```
+
+```bash
+cd packout && npm install
+```
+
+```bash
+npm start
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm start` | Run the app in development mode |
+| `npm run make` | Build installers into `out/` |
+| `npm run package` | Package the app without installers |
+| `npm run lint` | Run ESLint |
+
+Tests are plain Node scripts in `test/`, for example `node test/trace-event.test.js`.
+
+**Releases:** pushing a `v*` tag (for example `git tag v2.3.1 && git push origin v2.3.1`) makes GitHub Actions build the macOS `.dmg` and Windows `Setup.exe` and publish them to Releases. Installed apps then update automatically.
+
+<details>
+<summary><b>Project structure</b></summary>
 
 ```
 packout-desktop/
 ├── src/
-│   ├── index.js            # Electron main process (IPC, media protocol)
-│   ├── preload.js          # Safe bridge exposed to the UI as window.packout
-│   ├── main/               # scout.js (AIScout port), ai.js pipeline, importer, adb, storage…
-│   ├── shared/             # models, analytics, path math (used by main + UI)
-│   ├── resources/          # detector.py, bundled schedule
-│   └── renderer/           # React UI: views/, components/, styles/, store.js
-├── test/scout.test.js      # verifies the tracker against scouting-ai's Java output
-├── forge.config.js
-└── .github/workflows/      # builds .dmg / Setup.exe and publishes releases on v* tags
+│   ├── index.js          # Electron main process: windows, IPC, media protocol, updates
+│   ├── preload.js        # Safe bridge exposed to the UI as window.packout
+│   ├── main/             # AI pipeline (ai.js), tracker (scout.js), team ID, importer, adb, storage
+│   ├── shared/           # Models, analytics, predictions, match status, path math
+│   ├── resources/ai/     # Python detector, bumper reader and field layout scripts
+│   └── renderer/         # React UI: views/, components/, styles/, store.js
+├── test/                 # Node test scripts
+├── docs/screenshots/     # Images used in this README
+├── forge.config.js       # Electron Forge build config
+└── .github/workflows/    # Builds and publishes releases on v* tags
 ```
+</details>
 
-### Available Scripts
-
-- `npm start` - Start development server
-- `npm run make` - Build distributable app
-- `npm run package` - Package without making distributables
-- `npm run lint` - Run ESLint
-
-## License
-
-MIT License - see LICENSE file for details
-
-## Contributing
-
-Contributions are welcome! Please feel free to submit a Pull Request.
-
-## Support
-
-For issues and questions, please open an issue on GitHub.
+---
 
 ## Acknowledgments
 
-- Built with [Electron](https://www.electronjs.org/)
-- UI framework: [React](https://reactjs.org/)
-- Data from [The Blue Alliance](https://www.thebluealliance.com/)
-- AI detection with [Roboflow](https://roboflow.com/)
+- Built with [Electron](https://www.electronjs.org/) and [React](https://react.dev/)
+- Event data from [The Blue Alliance](https://www.thebluealliance.com/), queuing data from [FRC Nexus](https://frc.nexus)
+- Robot detection with [Roboflow](https://roboflow.com/), video downloads with [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+
+## License
+
+MIT
