@@ -68,4 +68,32 @@ function saveWorkspace(data) {
   return true;
 }
 
-module.exports = { DEFAULT_SETTINGS, getSettings, setSettings, loadWorkspace, saveWorkspace };
+const BACKUPS_KEPT = 20;
+
+/**
+ * Writes a recovery copy before a destructive action (like "Clear all data") into
+ * <userData>/backups, keeping the newest BACKUPS_KEPT. Restorable with Import share file.
+ * @returns the file path
+ */
+function saveBackup(label, text, { dir = path.join(app.getPath('userData'), 'backups'), now = new Date(), keep = BACKUPS_KEPT } = {}) {
+  if (typeof text !== 'string' || !text.length) throw new Error('Nothing to back up.');
+  ensureDir(dir);
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  const slug = String(label || 'competition').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'competition';
+  let file = path.join(dir, `${stamp}-${slug}.packout`);
+  for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, `${stamp}-${slug}-${i}.packout`);
+  writeFileAtomic(file, text);
+  // Prune oldest (names start with a sortable timestamp).
+  const all = fs.readdirSync(dir).filter((n) => n.endsWith('.packout')).sort();
+  for (const n of all.slice(0, Math.max(0, all.length - keep))) {
+    try {
+      fs.unlinkSync(path.join(dir, n));
+    } catch {
+      /* best effort */
+    }
+  }
+  return file;
+}
+
+module.exports = { DEFAULT_SETTINGS, getSettings, setSettings, loadWorkspace, saveWorkspace, saveBackup };

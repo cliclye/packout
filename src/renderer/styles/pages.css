@@ -42,6 +42,12 @@
 .bartrack { height: 9px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
 .barfill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--teal)); }
 .barrow-value { text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
+.barrow.has-sub { grid-template-columns: 22px 64px 1fr 150px; }
+.barrow-value small { display: block; font-size: 11px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
+.barrow-value small.low-sample { color: var(--warn); }
+.barfill.low { opacity: 0.45; }
+.barlist-divider { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); margin: 10px 6px 2px; }
+.cell-sub.inline { display: inline; margin-left: 4px; }
 .chart-wrap { width: 100%; }
 .chart { width: 100%; height: auto; display: block; overflow: visible; }
 .chart .grid { stroke: var(--border); stroke-dasharray: 3 4; }
@@ -401,3 +407,12 @@ html.mac .review-full { padding-top: 40px; }
 .slot-alliance { width: 6px; align-self: stretch; min-height: 28px; border-radius: 3px; flex: none; }
 .slot-alliance.red { background: var(--red-alliance); }
 .slot-alliance.blue { background: var(--blue-alliance); }
+
+/* Game plan: the two alliance estimates, labelled apart */
+.alliance-totals { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; margin-bottom: 12px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2, rgba(127,127,127,0.06)); }
+.alliance-totals > div { display: flex; flex-direction: column; gap: 2px; }
+.alliance-totals span { font-size: 11px; color: var(--text-3); }
+.alliance-totals strong { font-variant-numeric: tabular-nums; }
+.alliance-totals small { grid-column: 1 / -1; font-size: 11px; }
+.plan-odds-note { font-size: 11px; color: var(--text-3); margin-top: 6px; text-align: center; }
+.notice-text.warn { color: var(--warn); }

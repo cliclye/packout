@@ -6,6 +6,7 @@
  */
 const { insights } = require('./deepstats');
 const { startedLeft } = require('./pathData');
+const { LOW_SAMPLE_MATCHES, matchesLabel } = require('./evidence');
 
 const f1 = (v) => (Number.isFinite(v) ? v.toFixed(1) : '–');
 const p0 = (v) => (Number.isFinite(v) ? `${Math.round(v * 100)}%` : 'N/A');
@@ -33,11 +34,39 @@ function teamCard(team, ctx) {
       opr: ctx.oprs?.oprs?.[`frc${team}`] ?? null,
     },
     rating: rating ? rating.value : ctx.model ? ctx.model.teamMean : 0,
+    // What the model's rating rests on, so the card can say it.
+    ratingBasis: ratingBasis(rating),
     pathRuns: runs.length,
     startLeftShare: runs.length ? left / runs.length : null,
-    // Points we expect them to add: scouted average when we have it, rating otherwise.
-    output: has ? profile.avg.total : rating ? rating.value : 0,
   };
+}
+
+/** Plain words for what a model rating is built from. */
+function ratingBasis(r) {
+  if (!r) return 'event average (no data)';
+  const parts = [];
+  if (r.tbaMatches) parts.push(`${matchesLabel(r.tbaMatches)} of TBA results`);
+  else if (r.source === 'last event') parts.push('last event');
+  if (r.scoutMatches) parts.push(`${matchesLabel(r.scoutMatches)} scouted`);
+  return parts.length ? parts.join(' + ') : 'event average (no data)';
+}
+
+/** How much of an alliance the scouting covers. */
+function coverageOf(list) {
+  return {
+    scouted: list.filter((c) => c.has).length,
+    total: list.length,
+    missing: list.filter((c) => !c.has).map((c) => c.team),
+    thin: list.filter((c) => c.has && c.profile.matches < LOW_SAMPLE_MATCHES).map((c) => c.team),
+  };
+}
+
+/** A sentence about gaps in a scouting-only comparison, or '' when every team is covered. */
+function coverageNote(cov, who) {
+  const bits = [];
+  if (cov.missing.length) bits.push(`${cov.missing.join(', ')} ${cov.missing.length === 1 ? 'is' : 'are'} not scouted and not counted`);
+  if (cov.thin.length) bits.push(`${cov.thin.join(', ')} ${cov.thin.length === 1 ? 'has' : 'have'} fewer than ${LOW_SAMPLE_MATCHES} scouted matches`);
+  return bits.length ? `${who}: ${bits.join('; ')}` : '';
 }
 
 function roleOf(c, alliance) {
@@ -52,9 +81,9 @@ function roleOf(c, alliance) {
 }
 
 function threat(c) {
-  if (!c.has) return c.output;
-  // Scoring plus a small bonus for dependable robots.
-  return c.profile.avg.total * (0.6 + 0.4 * c.profile.reliability.uptime);
+  // Model rating (one scale for scouted and unscouted teams), plus a small bonus for dependable robots.
+  if (!c.has) return c.rating;
+  return c.rating * (0.6 + 0.4 * c.profile.reliability.uptime);
 }
 
 /**
@@ -77,6 +106,11 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
 
   const pOurs = pred ? (ourColor === 'red' ? pred.pRed : pred.pBlue) : null;
   const known = (list) => list.filter((c) => c.has);
+  const ourCov = coverageOf(mine);
+  const oppCov = coverageOf(opp);
+  // Appended to every scouting-only comparison so a partial total isn't read as the whole alliance.
+  const gaps = [coverageNote(ourCov, 'us'), coverageNote(oppCov, 'them')].filter(Boolean).join(' · ');
+  const scoutNote = gaps ? ` Scouting averages only — ${gaps}.` : '';
 
   // ---- data gaps first: you can't plan around what you haven't seen -------------
   for (const c of [...opp, ...partners]) {
@@ -122,9 +156,9 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
   if (known(mine).length && known(opp).length) {
     const gap = oppAuto - ourAuto;
     const bestAuto = by(known(mine), (c) => c.profile.avg.auto)[0];
-    if (gap > 3) add('Auto', 'high', `Opponents out-score us in auto by ~${f1(gap)} pts`, `Expected auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}. Make sure ${bestAuto.team} (${f1(bestAuto.profile.avg.auto)} auto pts) runs their strongest routine and the others don’t cross its lane; consider a conservative auto from weaker robots to avoid collisions.`);
-    else if (gap < -3) add('Auto', 'med', `Auto advantage (+${f1(-gap)} pts)`, `Expected auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}. Run your normal routines cleanly — a fumbled auto is the main way to give this back.`);
-    else add('Auto', 'low', 'Auto is even', `Expected auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}.`);
+    if (gap > 3) add('Auto', 'high', `Opponents out-score us in auto by ~${f1(gap)} pts`, `Scouted auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}.${scoutNote} Make sure ${bestAuto.team} (${f1(bestAuto.profile.avg.auto)} auto pts) runs their strongest routine and the others don’t cross its lane; consider a conservative auto from weaker robots to avoid collisions.`);
+    else if (gap < -3) add('Auto', 'med', `Auto advantage (+${f1(-gap)} pts)`, `Scouted auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}.${scoutNote} Run your normal routines cleanly — a fumbled auto is the main way to give this back.`);
+    else add('Auto', 'low', 'Auto is even', `Scouted auto: us ${f1(ourAuto)} vs them ${f1(oppAuto)}.${scoutNote}`);
   }
   const lanes = opp.filter((c) => c.startLeftShare !== null && (c.startLeftShare >= 0.67 || c.startLeftShare <= 0.33));
   if (lanes.length) {
@@ -137,7 +171,7 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
     const ourTele = sum(known(mine).map((c) => c.profile.avg.tele + c.profile.avg.pass));
     const oppTele = sum(known(opp).map((c) => c.profile.avg.tele + c.profile.avg.pass));
     const scorer = by(known(mine), (c) => c.profile.avg.tele)[0];
-    add('Teleop', ourTele < oppTele ? 'high' : 'med', `Teleop outlook: ${f1(ourTele)} vs ${f1(oppTele)} pts`, `${scorer.team} is your top teleop scorer (${f1(scorer.profile.avg.tele)} teleop pts${scorer.profile.accuracy.tele === null ? '' : `, ${p0(scorer.profile.accuracy.tele)} accuracy`}) — keep their cycles clear of traffic${ourTele < oppTele ? '. You’re behind on paper, so look to speed up cycles and use passing from partners.' : '.'}`);
+    add('Teleop', ourTele < oppTele ? 'high' : 'med', `Scouted teleop: ${f1(ourTele)} vs ${f1(oppTele)} pts`, `${scorer.team} is your top teleop scorer (${f1(scorer.profile.avg.tele)} teleop pts${scorer.profile.accuracy.tele === null ? '' : `, ${p0(scorer.profile.accuracy.tele)} accuracy`}) — keep their cycles clear of traffic${ourTele < oppTele ? '. You’re behind on paper, so look to speed up cycles and use passing from partners.' : '.'}${scoutNote}`);
     const passer = by(known(mine), (c) => c.profile.avg.passed)[0];
     if (passer && passer.profile.avg.passed >= 2 && passer.team !== scorer.team) add('Teleop', 'low', `Use ${passer.team}’s passing`, `${passer.team} averages ${f1(passer.profile.avg.passed)} passes per match — feed ${scorer.team} to keep their cycle going.`);
   }
@@ -147,7 +181,7 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
     const ourEnd = sum(known(mine).map((c) => c.profile.avg.climb));
     const oppEnd = sum(known(opp).map((c) => c.profile.avg.climb));
     const rare = known(mine).filter((c) => c.profile.climb.attemptRate < 0.4 && c.profile.matches >= 3);
-    if (oppEnd > ourEnd + 3) add('Endgame', 'high', `They out-climb us by ~${f1(oppEnd - ourEnd)} pts`, `Expected endgame: us ${f1(ourEnd)} vs them ${f1(oppEnd)}.${rare.length ? ` ${rare.map((c) => c.team).join(', ')} rarely attempt a climb (${rare.map((c) => p0(c.profile.climb.attemptRate)).join(', ')}) — climbing is worth it this match.` : ' Get every robot into a climb with ~20s left.'}`);
+    if (oppEnd > ourEnd + 3) add('Endgame', 'high', `They out-climb us by ~${f1(oppEnd - ourEnd)} pts`, `Scouted endgame: us ${f1(ourEnd)} vs them ${f1(oppEnd)}.${scoutNote}${rare.length ? ` ${rare.map((c) => c.team).join(', ')} rarely attempt a climb (${rare.map((c) => p0(c.profile.climb.attemptRate)).join(', ')}) — climbing is worth it this match.` : ' Get every robot into a climb with ~20s left.'}`);
     else add('Endgame', 'med', `Endgame ${ourEnd >= oppEnd ? 'edge' : 'roughly even'}: ${f1(ourEnd)} vs ${f1(oppEnd)} pts`, rare.length ? `${rare.map((c) => c.team).join(', ')} rarely climb — decide early who is climbing so nobody blocks the tower.` : 'Everyone on your alliance usually climbs; start the climb on time and avoid failed attempts.');
     const shaky = known(mine).filter((c) => c.profile.climb.attempts >= 2 && c.profile.climb.successRate < 0.6);
     for (const c of shaky) add('Endgame', 'med', `${c.team}’s climb is unreliable`, `Succeeds on ${p0(c.profile.climb.successRate)} of attempts — have them go for the lower level that they make consistently.`);
@@ -166,9 +200,17 @@ function buildGamePlan({ ours, red, blue, ctx, pred }) {
   const order = { high: 0, med: 1, low: 2 };
   recs.sort((a, b) => order[a.priority] - order[b.priority]);
 
-  const ourExpected = sum(mine.map((c) => c.output));
-  const oppExpected = sum(opp.map((c) => c.output));
-  return { ourColor, mine, opp, recs, pOurs, ourExpected, oppExpected, topThreat: top ? top.team : null };
+  // Two different estimates, kept apart and labelled:
+  //  - projected: the prediction model's alliance score (same numbers as the win chance and the
+  //    "Red / Blue" projection); team ratings from TBA results and scouting mapped to match points.
+  //  - scouted: the plain sum of scouting averages for scouted teams only. Scouting estimates are
+  //    not on the match-score scale (no fouls, scout-counted points), and unscouted teams add nothing.
+  // The old "Expected" total mixed the two (scouting averages plus model ratings for unscouted teams).
+  const ourProjected = pred ? (ourColor === 'red' ? pred.muR : pred.muB) : null;
+  const oppProjected = pred ? (ourColor === 'red' ? pred.muB : pred.muR) : null;
+  const ourScouted = sum(known(mine).map((c) => c.profile.avg.total));
+  const oppScouted = sum(known(opp).map((c) => c.profile.avg.total));
+  return { ourColor, mine, opp, recs, pOurs, ourProjected, oppProjected, ourScouted, oppScouted, ourCoverage: ourCov, oppCoverage: oppCov, topThreat: top ? top.team : null };
 }
 
-module.exports = { buildGamePlan, teamCard, roleOf };
+module.exports = { buildGamePlan, teamCard, roleOf, coverageOf, ratingBasis };

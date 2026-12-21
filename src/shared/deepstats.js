@@ -4,10 +4,11 @@
  */
 const { climbPoints, byNatural, shootingEfficiency, totalAttempts: shotAttempts } = require('./models');
 const { isGap } = require('./pathData');
+const { LOW_SAMPLE_MATCHES, MIN_FORM_MATCHES, accuracyEvidence, matchesLabel } = require('./evidence');
 
 const MATCH_SECONDS = 135;
 /** Score spread needs a few matches before it means anything; below this it is "not enough data". */
-const MIN_SPREAD_MATCHES = 3;
+const MIN_SPREAD_MATCHES = LOW_SAMPLE_MATCHES;
 // Playing field in metres; paths are stored as 0..1 of this rectangle.
 const FIELD_M = { x: 16.46, y: 8.23 };
 
@@ -119,7 +120,10 @@ function buildProfile(records, runs = []) {
     },
     accuracy: { auto: acc(autoMade, autoMiss), tele: acc(teleMade, teleMiss), overall: acc(autoMade + teleMade, autoMiss + teleMiss) },
     // What the shooting numbers rest on: made / attempted over all scouted matches.
-    shots: { made: autoMade + teleMade, attempts: autoMade + autoMiss + teleMade + teleMiss, matchesWithShots: recs.filter((m) => shotAttempts(m) > 0).length },
+    shots: (() => {
+      const ev = accuracyEvidence(autoMade + teleMade, autoMade + autoMiss + teleMade + teleMiss, n);
+      return { made: ev.made, attempts: ev.attempts, matchesWithShots: recs.filter((m) => shotAttempts(m) > 0).length, enough: ev.enough, label: ev.label };
+    })(),
     climb: { attempts, successes, attemptRate: n ? attempts / n : 0, successRate: attempts ? successes / attempts : 0, rate: n ? successes / n : 0, highRate: n ? levelCounts.l2 / n + levelCounts.l3 / n : 0, autoRate: n ? recs.filter((m) => m.autoClimb > 1).length / n : 0, levels: levelCounts },
     reliability: {
       avgDown: mean(broke),
@@ -133,7 +137,11 @@ function buildProfile(records, runs = []) {
       median: n ? [...totals].sort((a, b) => a - b)[Math.floor((n - 1) / 2)] : 0,
     },
     defense: { rating: mean(recs.map((m) => m.defEffectiveness)), time: mean(recs.map((m) => m.defDuration)), underDef: mean(underDef), defendedDelta: defended.length && free.length ? mean(defended) - mean(free) : null, defendedMatches: defended.length },
-    form: { slope: slope(totals), last3: last3.length ? mean(last3) : 0, vsAvg: last3.length ? mean(last3) - meanTotal : 0 },
+    // With 3 or fewer matches "the last 3" IS the whole sample, so the comparison is undefined, and a
+    // trend line through two or three points is noise. Both stay null until there are enough matches.
+    form: n >= MIN_FORM_MATCHES
+      ? { slope: slope(totals), last3: mean(last3), vsAvg: mean(last3) - meanTotal, enough: true }
+      : { slope: null, last3: null, vsAvg: null, enough: false },
     best: n ? { matchNumber: recs[bestIdx].matchNumber, points: totals[bestIdx] } : null,
     worst: n ? { matchNumber: recs[worstIdx].matchNumber, points: totals[worstIdx] } : null,
     movement: movementStats(runs),
@@ -146,7 +154,8 @@ const METRICS = [
   { id: 'auto', label: 'Autonomous', unit: 'pts', higher: true, get: (p) => p.avg.auto },
   { id: 'tele', label: 'Teleop scoring', unit: 'pts', higher: true, get: (p) => p.avg.tele },
   { id: 'volume', label: 'Shot volume', unit: 'shots', higher: true, get: (p) => p.avg.shots },
-  { id: 'accuracy', label: 'Shooting accuracy', pct: true, higher: true, get: (p) => p.accuracy.overall },
+  // Accuracy from a handful of shots is not ranked (it is still shown, with its sample).
+  { id: 'accuracy', label: 'Shooting accuracy', pct: true, higher: true, get: (p) => (p.shots.enough ? p.accuracy.overall : null) },
   { id: 'endgame', label: 'Endgame points', unit: 'pts', higher: true, get: (p) => p.avg.climb },
   { id: 'climb', label: 'Climb success', pct: true, higher: true, get: (p) => p.climb.rate },
   { id: 'uptime', label: 'Uptime', pct: true, higher: true, get: (p) => p.reliability.uptime },
@@ -220,25 +229,27 @@ function insights(profile, rank) {
   const at = (id, test) => rank[id].pct !== null && test(rank[id].pct);
   const strengths = [];
   const risks = [];
+  // Every claim from a thin sample says what it rests on, so it can't read as stronger evidence.
+  const thin = profile.matches < LOW_SAMPLE_MATCHES ? ` — from ${matchesLabel(profile.matches)}` : '';
 
-  if (at('score', (q) => q >= 80)) strengths.push(`Elite scorer — ${top('score')} at ${fmt1(profile.avg.total)} pts per match.`);
-  if (at('auto', (q) => q >= 80)) strengths.push(`Strong autonomous (${top('auto')}): ${fmt1(profile.avg.auto)} pts on average.`);
-  if (at('accuracy', (q) => q >= 80)) strengths.push(`Accurate shooter — ${pctS(profile.accuracy.overall)} of attempts go in (${top('accuracy')}).`);
-  if (at('volume', (q) => q >= 80)) strengths.push(`High cycle volume: ${fmt1(profile.avg.shots)} shots per match.`);
+  if (at('score', (q) => q >= 80)) strengths.push(`Elite scorer — ${top('score')} at ${fmt1(profile.avg.total)} pts per match${thin}.`);
+  if (at('auto', (q) => q >= 80)) strengths.push(`Strong autonomous (${top('auto')}): ${fmt1(profile.avg.auto)} pts on average${thin}.`);
+  if (at('accuracy', (q) => q >= 80)) strengths.push(`Accurate shooter — ${pctS(profile.accuracy.overall)} of attempts go in (${profile.shots.made}/${profile.shots.attempts} shots over ${matchesLabel(profile.matches)}, ${top('accuracy')}).`);
+  if (at('volume', (q) => q >= 80)) strengths.push(`High cycle volume: ${fmt1(profile.avg.shots)} shots per match${thin}.`);
   if (profile.climb.attempts >= 2 && profile.climb.successRate >= 0.8) strengths.push(`Dependable climber — succeeds on ${pctS(profile.climb.successRate)} of attempts.`);
-  if (at('uptime', (q) => q >= 80) && profile.reliability.avgDown < 5) strengths.push(`Rarely down: ${pctS(profile.reliability.uptime)} uptime.`);
+  if (at('uptime', (q) => q >= 80) && profile.reliability.avgDown < 5) strengths.push(`Rarely down: ${pctS(profile.reliability.uptime)} uptime${thin}.`);
   if (at('consistency', (q) => q >= 80) && profile.matches >= 3) strengths.push(`Very consistent — scores stay within ±${fmt1(profile.reliability.sd)} pts.`);
-  if (at('defense', (q) => q >= 80) && profile.defense.rating >= 2.5) strengths.push(`Effective defender (rated ${fmt1(profile.defense.rating)}/5).`);
-  if (profile.form.vsAvg > 4 && profile.matches >= 4) strengths.push(`Trending up: last 3 matches are ${fmt1(profile.form.vsAvg)} pts above their average.`);
+  if (at('defense', (q) => q >= 80) && profile.defense.rating >= 2.5) strengths.push(`Effective defender (rated ${fmt1(profile.defense.rating)}/5${thin ? `, ${matchesLabel(profile.matches)}` : ''}).`);
+  if (profile.form.enough && profile.form.vsAvg > 4) strengths.push(`Trending up: last 3 matches are ${fmt1(profile.form.vsAvg)} pts above their average.`);
 
-  if (at('score', (q) => q <= 25)) risks.push(`Low scoring output (bottom ${Math.max(1, Math.round(rank.score.pct))}%): ${fmt1(profile.avg.total)} pts per match.`);
-  if (at('accuracy', (q) => q <= 25) && profile.avg.shots >= 3) risks.push(`Misses a lot — only ${pctS(profile.accuracy.overall)} accuracy.`);
+  if (at('score', (q) => q <= 25)) risks.push(`Low scoring output (bottom ${Math.max(1, Math.round(rank.score.pct))}%): ${fmt1(profile.avg.total)} pts per match${thin}.`);
+  if (at('accuracy', (q) => q <= 25) && profile.avg.shots >= 3) risks.push(`Misses a lot — only ${pctS(profile.accuracy.overall)} accuracy (${profile.shots.made}/${profile.shots.attempts} shots).`);
   if (profile.reliability.downMatches >= 0.34 && profile.matches >= 3) risks.push(`Breaks down often — down in ${pctS(profile.reliability.downMatches)} of matches (${fmt1(profile.reliability.avgDown)}s average).`);
   if (at('consistency', (q) => q <= 25) && profile.matches >= 3) risks.push(`Swingy results: ${fmt1(profile.reliability.floor)}–${fmt1(profile.reliability.ceiling)} pts range.`);
   if (profile.climb.attempts >= 2 && profile.climb.successRate < 0.5) risks.push(`Climb is unreliable — only ${pctS(profile.climb.successRate)} of attempts succeed.`);
   if (profile.climb.attemptRate < 0.3 && profile.matches >= 3) risks.push('Rarely attempts the endgame climb.');
   if (profile.defense.defendedDelta !== null && profile.defense.defendedDelta < -4) risks.push(`Struggles against defense: ${fmt1(Math.abs(profile.defense.defendedDelta))} pts lower when defended.`);
-  if (profile.form.vsAvg < -4 && profile.matches >= 4) risks.push(`Trending down: last 3 matches are ${fmt1(Math.abs(profile.form.vsAvg))} pts under their average.`);
+  if (profile.form.enough && profile.form.vsAvg < -4) risks.push(`Trending down: last 3 matches are ${fmt1(Math.abs(profile.form.vsAvg))} pts under their average.`);
   if (profile.matches < 3) risks.push(`Small sample — only ${profile.matches} match${profile.matches === 1 ? '' : 'es'} scouted.`);
 
   return { strengths: strengths.slice(0, 5), risks: risks.slice(0, 5) };

@@ -94,7 +94,8 @@ test('one match with no shots: accuracy is missing (null), not 0%; consistency n
 test('a real 0% (all shots missed) stays 0%', () => {
   const p = buildProfile([rec(ME, 1, { teleOpHubMissed: 6 })], []);
   assert.strictEqual(p.accuracy.overall, 0);
-  assert.deepStrictEqual(p.shots, { made: 0, attempts: 6, matchesWithShots: 1 });
+  // shots also says whether there is enough evidence to rank it (see test/reliability.test.js)
+  assert.deepStrictEqual(p.shots, { made: 0, attempts: 6, matchesWithShots: 1, enough: false, label: '0/6 shots · 1 match' });
 });
 
 test('spread is computed from 3 matches on', () => {

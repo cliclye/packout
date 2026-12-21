@@ -3,7 +3,7 @@ import { api, hasDesktop } from '../api';
 import { store, useApp } from '../store';
 import { Badge, Button, Card, Field, Icon, Segmented, confirmDialog } from '../components/ui';
 import ToolInstaller from '../components/ToolInstaller';
-import { checkForUpdates, installUpdate, useUpdates } from '../lib/updates';
+import { checkForUpdates, installUpdate, rateLimitedUntil, updateStatusText, useUpdates } from '../lib/updates';
 
 /** Text/secret setting that saves when the field loses focus. */
 function SettingInput({ name, label, hint, type = 'text', placeholder, mono = false }) {
@@ -28,6 +28,14 @@ function UpdatesPanel() {
   const { settings } = useApp();
   const u = useUpdates();
   const info = u.info;
+  const limited = rateLimitedUntil(u);
+  // Re-enable "Check now" when GitHub's limit window ends.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!limited) return undefined;
+    const t = setTimeout(() => setTick((x) => x + 1), Math.max(1000, limited - Date.now() + 500));
+    return () => clearTimeout(t);
+  }, [limited]);
   const [version, setVersion] = useState('');
   useEffect(() => { api.update.version().then(setVersion).catch(() => {}); }, []);
   return (
@@ -35,12 +43,10 @@ function UpdatesPanel() {
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div>
           <strong>Version {version || info?.current || '—'}</strong>
-          <p className="muted" style={{ margin: '2px 0 0' }}>
-            {u.checking ? 'Checking…' : u.error ? u.error : info ? (info.available ? `Version ${info.latest} is available.` : 'You’re on the newest version.') : 'Not checked yet.'}
-          </p>
+          <p className={info?.failure && !u.checking ? 'notice-text warn' : 'muted'} style={{ margin: '2px 0 0', maxWidth: 560 }}>{updateStatusText(u)}</p>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <Button loading={u.checking} onClick={() => checkForUpdates({ force: true, silent: false })}>Check now</Button>
+          <Button loading={u.checking} disabled={Boolean(limited)} title={limited ? `GitHub’s limit for this network resets at ${new Date(limited).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : undefined} onClick={() => checkForUpdates({ force: true, silent: false })}>Check now</Button>
           {info?.available && (info.canInstall
             ? <Button variant="primary" icon="download" loading={u.installing} onClick={async () => { if (await confirmDialog({ title: `Install ${info.latest}?`, message: 'Packout will restart on the new version. Your competitions, scouting data and settings are kept.', confirmLabel: 'Install & restart' })) installUpdate(); }}>Install {info.latest}</Button>
             : <Button variant="primary" icon="external" onClick={() => api.shell.openExternal(info.page)}>Download {info.latest}</Button>)}

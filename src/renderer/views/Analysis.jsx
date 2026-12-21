@@ -4,11 +4,17 @@ import { Button, Card, Empty, PageHeader, Segmented, SearchInput, Stat, fmt, pct
 import { BarList, Distribution, LineChart, Scatter } from '../components/charts';
 import { median, percentile, stddev } from '../../shared/analytics';
 import { estimatedScore, byNatural, naturalNumber } from '../../shared/models';
+import { LOW_SAMPLE_MATCHES, MIN_ACCURACY_ATTEMPTS, MIN_ACCURACY_MATCHES, matchesLabel, rankWithEvidence } from '../../shared/evidence';
+
+// What each ranking rests on. Accuracy is only ranked with enough shots; every other metric is
+// ranked but shows its match count, flagged when it is a low sample.
+const sampleOf = (s) => (s.lowSample ? `${matchesLabel(s.matchCount)} · low sample` : matchesLabel(s.matchCount));
+const accuracySample = (s) => `${s.shotsMade}/${s.shotAttempts} shots · ${matchesLabel(s.matchCount)}`;
 
 const METRICS = [
   { id: 'pickScore', title: 'Pick score', value: (s) => s.pickScore, fmt: (v) => fmt(v) },
   { id: 'averageScore', title: 'Avg points', value: (s) => s.averageScore, fmt: (v) => fmt(v) },
-  { id: 'efficiency', title: 'Accuracy', value: (s) => (s.accuracy === null ? null : s.accuracy * 100), fmt: (v) => (v === null ? 'N/A' : `${fmt(v, 0)}%`) },
+  { id: 'efficiency', title: 'Accuracy', value: (s) => (s.accuracy === null ? null : s.accuracy * 100), fmt: (v) => (v === null ? 'N/A' : `${fmt(v, 0)}%`), enough: (s) => s.accuracyEnough, sample: accuracySample, low: (s) => !s.accuracyEnough },
   { id: 'reliability', title: 'Reliability', value: (s) => s.reliability, fmt: (v) => fmt(v, 0) },
   { id: 'defense', title: 'Defense', value: (s) => s.defenseIndex, fmt: (v) => fmt(v, 0) },
   { id: 'downtime', title: 'Downtime', value: (s) => s.averageBrokeSeconds, fmt: (v) => `${fmt(v, 0)}s` },
@@ -17,10 +23,11 @@ const METRICS = [
 const COLUMNS = [
   ['rank', 'Rank', (s) => s.rank, (v) => v],
   ['team', 'Team', (s) => naturalNumber(s.teamNumber), (v, s) => s.teamNumber],
-  ['matches', 'Matches', (s) => s.matchCount, (v) => v],
+  ['matches', 'Matches', (s) => s.matchCount, (v, s) => (s.lowSample ? <>{v}<span className="cell-sub low-sample">low sample</span></> : v)],
   ['pick', 'Pick', (s) => s.pickScore, (v) => fmt(v)],
   ['avg', 'Avg pts', (s) => s.averageScore, (v) => fmt(v)],
-  ['eff', 'Acc', (s) => s.accuracy, (v) => (v === null ? 'N/A' : pct(v))],
+  // Accuracy sorts teams with enough shots ahead of thin samples (tier), and shows made/attempted.
+  ['eff', 'Acc', (s) => s.accuracy, (v, s) => (v === null ? <span title="No shots attempted: undefined, not 0%">N/A</span> : <>{pct(v)}<span className={`cell-sub ${s.accuracyEnough ? '' : 'low-sample'}`} title={s.accuracyEnough ? undefined : `Fewer than ${MIN_ACCURACY_ATTEMPTS} shots or ${MIN_ACCURACY_MATCHES} matches: not ranked`}>{s.shotsMade}/{s.shotAttempts}</span></>), (s) => (s.accuracyEnough ? 0 : 1)],
   ['rel', 'Rel', (s) => s.reliability, (v) => fmt(v, 0)],
   ['def', 'Def', (s) => s.defenseIndex, (v) => fmt(v, 0)],
   ['climb', 'Climb', (s) => s.climbRate, (v) => pct(v)],
@@ -54,9 +61,10 @@ function Overview() {
 
   const insights = useMemo(() => {
     const avgs = visible.map((s) => s.averageScore);
-    const clutch = [...visible].sort((a, b) => b.averageScore * b.reliability * Math.max(0.1, 100 - b.averageBrokeSeconds) - a.averageScore * a.reliability * Math.max(0.1, 100 - a.averageBrokeSeconds))[0];
+    // Only teams with enough matches can be the "clutch leader"; reliability from 1 match means little.
+    const clutch = [...visible].filter((s) => !s.lowSample).sort((a, b) => b.averageScore * b.reliability * Math.max(0.1, 100 - b.averageBrokeSeconds) - a.averageScore * a.reliability * Math.max(0.1, 100 - a.averageBrokeSeconds))[0];
     return {
-      depth: visible.filter((s) => s.matchCount >= 3).length,
+      depth: visible.filter((s) => s.matchCount >= LOW_SAMPLE_MATCHES).length,
       volatility: stddev(avgs),
       floor: percentile(visible.map((s) => s.reliability), 0.25),
       median: median(avgs),
@@ -79,9 +87,21 @@ function Overview() {
       const x = col[2](a);
       const y = col[2](b);
       if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+      if (col[4] && col[4](a) !== col[4](b)) return col[4](a) - col[4](b);
       return (x - y) * sort.dir;
     });
   }, [visible, sort]);
+
+  const chart = useMemo(() => {
+    const { ranked, unranked } = rankWithEvidence(visible, metric.value, metric.enough || (() => true));
+    const max = Math.max(...[...ranked.slice(0, 12), ...unranked.slice(0, 6)].map((s) => metric.value(s)), 0.0001);
+    return { ranked, unranked, max };
+  }, [visible, metric]);
+  const barItem = (s) => {
+    const low = metric.low ? metric.low(s) : s.lowSample;
+    const sub = metric.sample ? metric.sample(s) : sampleOf(s);
+    return { key: s.teamNumber, label: s.teamNumber, value: metric.value(s), sub, low, title: low ? `Team ${s.teamNumber}: ${sub}. Treat as a rough guide.` : undefined };
+  };
 
   if (summaries.length === 0) {
     return <Card><Empty icon="chart" title="No data to chart" body="Import scouting data or load the demo dataset." action={<Button variant="primary" onClick={() => store.loadSampleData()}>Load demo data</Button>} /></Card>;
@@ -126,17 +146,20 @@ function Overview() {
         <div className="stat-grid three" style={{ marginTop: 16 }}>
           <Stat label="Data depth" value={`${insights.depth}/${visible.length}`} hint="teams with 3+ matches" tone="accent" />
           <Stat label="League average" value={fmt(insights.avg)} hint={`median ${fmt(insights.median)} · σ ${fmt(insights.volatility)}`} tone="teal" />
-          <Stat label="Clutch leader" value={insights.clutch ? `Team ${insights.clutch}` : '–'} hint={`reliability floor ${fmt(insights.floor, 0)}`} tone="pink" />
+          <Stat label="Clutch leader" value={insights.clutch ? `Team ${insights.clutch}` : 'N/A'} hint={insights.clutch ? `reliability floor ${fmt(insights.floor, 0)}` : `needs teams with ${LOW_SAMPLE_MATCHES}+ matches`} tone="pink" />
         </div>
 
         <div className="grid-2">
-          <Card title={metric.title} subtitle="Top 12 in view">
-            <BarList
-              items={[...visible].filter((s) => metric.value(s) !== null).sort((a, b) => metric.value(b) - metric.value(a)).slice(0, 12).map((s) => ({ key: s.teamNumber, label: s.teamNumber, value: metric.value(s) }))}
-              format={metric.fmt}
-              selected={team}
-              onSelect={store.setSelectedTeam}
-            />
+          <Card title={metric.title} subtitle={metric.enough ? `Top 12 in view · ranked with ${MIN_ACCURACY_ATTEMPTS}+ shots over ${MIN_ACCURACY_MATCHES}+ matches` : 'Top 12 in view · sample shown per team'}>
+            {chart.ranked.length === 0 && !chart.unranked.length && <p className="muted">No team has a value for this yet.</p>}
+            {chart.ranked.length === 0 && chart.unranked.length > 0 && <p className="muted">No team has enough data to be ranked yet.</p>}
+            <BarList items={chart.ranked.slice(0, 12).map((s) => barItem(s))} format={metric.fmt} selected={team} onSelect={store.setSelectedTeam} max={chart.max} />
+            {chart.unranked.length > 0 && (
+              <>
+                <div className="barlist-divider">Not ranked · too few shots ({chart.unranked.length})</div>
+                <BarList items={chart.unranked.slice(0, 6).map((s) => ({ ...barItem(s), rank: null }))} format={metric.fmt} selected={team} onSelect={store.setSelectedTeam} max={chart.max} />
+              </>
+            )}
           </Card>
           <Card title="Reliability vs output" subtitle="Top-right is best: consistent and high scoring">
             <Scatter

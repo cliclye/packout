@@ -228,7 +228,7 @@ export default function Picklist() {
                     <div className="metrics">
                       <div className="metric"><span>Fit</span><strong>{fmt(s.fit)}</strong></div>
                       <div className="metric"><span>Avg</span><strong>{fmt(s.averageScore)}</strong></div>
-                      <div className="metric" title={s.shotAttempts ? `${s.shotsMade}/${s.shotAttempts} shots made` : 'No shots attempted'}><span>Acc</span><strong>{s.accuracy === null ? 'N/A' : pct(s.accuracy)}</strong></div>
+                      <div className="metric" title={s.shotAttempts ? `${s.shotsMade}/${s.shotAttempts} shots made over ${s.matchCount} match${s.matchCount === 1 ? '' : 'es'}${s.accuracyEnough ? '' : ' (low sample)'}` : 'No shots attempted: accuracy undefined, not 0%'}><span>Acc</span><strong className={s.accuracy !== null && !s.accuracyEnough ? 'low-sample' : ''}>{s.accuracy === null ? 'N/A' : pct(s.accuracy)}{s.accuracy !== null && !s.accuracyEnough ? '*' : ''}</strong></div>
                       <div className="metric"><span>Rel</span><strong>{fmt(s.reliability, 0)}</strong></div>
                     </div>
                     <div className="row" style={{ gap: 2 }} onClick={(e) => e.stopPropagation()}>

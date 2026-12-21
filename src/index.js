@@ -186,6 +186,7 @@ handle('settings:set', (patch) => {
 });
 handle('workspace:load', () => storage.loadWorkspace());
 handle('workspace:save', (data) => storage.saveWorkspace(data));
+handle('workspace:backup', (label, text) => storage.saveBackup(label, text));
 
 handle('dialog:folder', async () => {
   const r = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory', 'multiSelections'] });

@@ -7,6 +7,7 @@ import { TeamChip, WinBar } from './Event';
 import { buildField } from '../../shared/deepstats';
 import { fitModel, predictMatch } from '../../shared/predict';
 import { buildGamePlan } from '../../shared/strategy';
+import { LOW_SAMPLE_MATCHES } from '../../shared/evidence';
 import { findNexusMatch, matchesUntilQueue, stationOf, timeline } from '../../shared/nexus';
 import { loadNexus } from '../lib/nexus';
 import { clock, useLiveEvent, matchLabel, matchTime, played, relTime, sortMatches, teamNum } from '../lib/tbaLive';
@@ -30,6 +31,23 @@ const fromSchedule = (schedule) =>
     videos: [],
   }));
 
+const allianceSubtitle = (projected, cov) => `${projected === null ? 'No projection' : `Projected ~${fmt(projected, 0)} pts`} · ${cov.scouted} of ${cov.total} scouted`;
+
+/**
+ * The model projection (same as the win chance above) and the raw scouting sum, labelled apart:
+ * they are different estimates on different scales and are not expected to match.
+ */
+function AllianceTotals({ projected, scouted, cov }) {
+  const gaps = [cov.missing.length ? `${cov.missing.join(', ')} not scouted` : '', cov.thin.length ? `${cov.thin.join(', ')} under ${LOW_SAMPLE_MATCHES} matches` : ''].filter(Boolean).join(' · ');
+  return (
+    <div className="alliance-totals">
+      <div title="Prediction model: team ratings from TBA results and scouting, mapped to real match points (fouls included). The same model gives the win chance."><span>Projected score (model)</span><strong>{projected === null ? 'N/A' : `~${fmt(projected, 0)}`}</strong></div>
+      <div title="Plain sum of scouting averages for the scouted teams only. Scout-counted points are not on the match-score scale, and unscouted teams add nothing."><span>Scouting averages{cov.scouted < cov.total ? ` (${cov.scouted} of ${cov.total})` : ''}</span><strong>{cov.scouted ? fmt(scouted, 0) : 'N/A'}</strong></div>
+      {gaps && <small className="low-sample">{gaps}</small>}
+    </div>
+  );
+}
+
 function TeamBrief({ c, color, ours, onOpen, summary }) {
   const p = c.profile;
   return (
@@ -39,14 +57,15 @@ function TeamBrief({ c, color, ours, onOpen, summary }) {
           <TeamChip team={c.team} color={color} mine={ours} scouted={summary} onOpen={onOpen} />
           <Badge tone={c.role === 'Unscouted' ? 'warn' : c.role === 'Primary scorer' ? 'accent' : c.role === 'Defender' ? 'danger' : 'neutral'}>{c.role}</Badge>
         </div>
-        <span className="muted">{c.has ? `${p.matches} match${p.matches === 1 ? '' : 'es'} scouted` : 'no scouting'}</span>
+        <span className={c.has && p.matches < LOW_SAMPLE_MATCHES ? 'low-sample' : 'muted'}>{c.has ? `${p.matches} match${p.matches === 1 ? '' : 'es'} scouted${p.matches < LOW_SAMPLE_MATCHES ? ' · low sample' : ''}` : 'no scouting'}</span>
       </div>
       {c.has ? (
         <>
           <div className="mini-stats">
-            <div><span>Avg points</span><strong>{fmt(p.avg.total)}</strong></div>
+            <div title="Average of scout-counted points (not the match-score scale)"><span>Scouted avg</span><strong>{fmt(p.avg.total)}</strong></div>
+            <div title={`Prediction model rating: ${c.ratingBasis}`}><span>Model rating</span><strong>~{fmt(c.rating, 0)}</strong></div>
             <div><span>Auto</span><strong>{fmt(p.avg.auto)}</strong></div>
-            <div><span>Accuracy</span><strong>{p.accuracy.overall === null ? 'N/A' : pct(p.accuracy.overall)}</strong></div>
+            <div title={p.shots.attempts ? `${p.shots.label}${p.shots.enough ? '' : ' — low sample'}` : 'No shots attempted: undefined, not 0%'}><span>Accuracy</span><strong className={p.accuracy.overall !== null && !p.shots.enough ? 'low-sample' : ''}>{p.accuracy.overall === null ? 'N/A' : `${pct(p.accuracy.overall)} (${p.shots.made}/${p.shots.attempts})`}</strong></div>
             <div><span>Climb rate</span><strong>{pct(p.climb.rate)}</strong></div>
             <div><span>Uptime</span><strong>{pct(p.reliability.uptime)}</strong></div>
             <div><span>Defense</span><strong>{fmt(p.defense.rating)}/5</strong></div>
@@ -60,7 +79,7 @@ function TeamBrief({ c, color, ours, onOpen, summary }) {
         </>
       ) : (
         <div className="mini-stats">
-          <div><span>Model rating</span><strong>{fmt(c.rating)}</strong></div>
+          <div title={`Prediction model rating: ${c.ratingBasis}`}><span>Model rating</span><strong>~{fmt(c.rating, 0)}</strong></div>
           <div><span>TBA rank</span><strong>{c.tba.rank ?? '–'}</strong></div>
           <div><span>Record</span><strong>{c.tba.record ?? '–'}</strong></div>
           <div><span>OPR</span><strong>{c.tba.opr !== null ? fmt(c.tba.opr) : '–'}</strong></div>
@@ -263,6 +282,7 @@ export default function Strategy() {
                   <div className="plan-odds-label">Our win chance</div>
                   <div className="plan-odds-value">{Math.round(plan.pOurs * 100)}%</div>
                   <WinBar pred={plan.pred} />
+                  <div className="plan-odds-note" title="Team ratings from this event's TBA results and scouting, mapped to real match points; the same projection is shown on each alliance card below.">Projected score · prediction model</div>
                 </div>
               </div>
             </Card>
@@ -287,12 +307,14 @@ export default function Strategy() {
               </div>
 
               <div className="col">
-                <Card title="Opponents" subtitle={`Expected ~${fmt(plan.oppExpected, 0)} pts`}>
+                <Card title="Opponents" subtitle={allianceSubtitle(plan.oppProjected, plan.oppCoverage)}>
+                  <AllianceTotals projected={plan.oppProjected} scouted={plan.oppScouted} cov={plan.oppCoverage} />
                   <div className="stack" style={{ gap: 10 }}>
                     {[...plan.opp].sort((a, b) => b.threat - a.threat).map((c) => <TeamBrief key={c.team} c={c} summary={sc(c.team)} color={plan.ourColor === 'red' ? 'blue' : 'red'} onOpen={openTeam} />)}
                   </div>
                 </Card>
-                <Card title="Your alliance" subtitle={`Expected ~${fmt(plan.ourExpected, 0)} pts`}>
+                <Card title="Your alliance" subtitle={allianceSubtitle(plan.ourProjected, plan.ourCoverage)}>
+                  <AllianceTotals projected={plan.ourProjected} scouted={plan.ourScouted} cov={plan.ourCoverage} />
                   <div className="stack" style={{ gap: 10 }}>
                     {plan.mine.map((c) => <TeamBrief key={c.team} c={c} summary={sc(c.team)} color={plan.ourColor} ours={c.team === ours} onOpen={openTeam} />)}
                   </div>

@@ -14,9 +14,18 @@ export default function UpdateNotice() {
   useEffect(() => {
     if (!auto) return undefined;
     const t = setTimeout(() => checkForUpdates(), 4000);
-    const id = setInterval(() => checkForUpdates({ force: true }), 6 * 60 * 60 * 1000);
+    // Not forced: automatic checks respect the main process's backoff after failures.
+    const id = setInterval(() => checkForUpdates(), 6 * 60 * 60 * 1000);
     return () => { clearTimeout(t); clearInterval(id); };
   }, [auto]);
+
+  // After a failed check, try once more when the backoff / rate-limit window ends (at most an hour).
+  const retryAt = u.info?.failure?.retryAt || 0;
+  useEffect(() => {
+    if (!auto || !retryAt) return undefined;
+    const t = setTimeout(() => checkForUpdates(), Math.min(60 * 60 * 1000, Math.max(5000, retryAt - Date.now() + 2000)));
+    return () => clearTimeout(t);
+  }, [auto, retryAt]);
 
   const info = u.info;
   if (!info || !info.available) return null;

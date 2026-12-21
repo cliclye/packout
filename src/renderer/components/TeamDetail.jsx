@@ -101,7 +101,7 @@ export default function TeamDetail({ teamNumber }) {
       <div className="stat-grid two">
         <Stat label="Pick score" value={fmt(summary.pickScore)} hint={`rank ${summary.rank}`} tone="accent" />
         <Stat label="Reliability" value={fmt(summary.reliability, 0)} hint={`${summary.matchCount} match${summary.matchCount === 1 ? '' : 'es'}${summary.matchCount < 3 ? ' · low sample, rough guide' : ''}`} tone="teal" />
-        <Stat label="Accuracy" value={summary.accuracy === null ? <NA why="No shots attempted in the scouted matches, so accuracy is undefined (not 0%)." /> : pct(summary.accuracy)} hint={`${summary.shotsMade}/${summary.shotAttempts} shots · ${fmt(summary.averageScore)} avg pts`} tone="ok" />
+        <Stat label="Accuracy" value={summary.accuracy === null ? <NA why="No shots attempted in the scouted matches, so accuracy is undefined (not 0%)." /> : pct(summary.accuracy)} hint={`${summary.shotsMade}/${summary.shotAttempts} shots · ${summary.matchCount} match${summary.matchCount === 1 ? '' : 'es'}${summary.accuracy !== null && !summary.accuracyEnough ? ' · low sample' : ''}`} tone="ok" />
         <Stat label="Defense" value={fmt(summary.defenseIndex, 0)} hint={`${fmt(summary.averageBrokeSeconds, 0)}s avg down`} tone="pink" />
       </div>
 

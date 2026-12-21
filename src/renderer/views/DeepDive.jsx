@@ -6,6 +6,7 @@ import { Distribution, LineChart, Radar, StackedBars } from '../components/chart
 import { PathExplorer } from '../components/TeamDetail';
 import { METRICS, buildField, insights } from '../../shared/deepstats';
 import { climbLabel, naturalNumber } from '../../shared/models';
+import { LOW_SAMPLE_MATCHES, MIN_FORM_MATCHES, accuracyGap } from '../../shared/evidence';
 
 let fieldCache = { m: null, p: null, s: null, v: null };
 /** League-wide profiles + percentiles, recomputed only when the data changes. */
@@ -27,11 +28,21 @@ const POINT_KEYS = [
 const fmtMetric = (m, v) => (m.pct ? pct(v) : `${fmt(v, 1)}${m.unit === '/5' ? '/5' : ''}`);
 const topLabel = (p) => (p >= 50 ? `Top ${Math.max(1, Math.round(100 - p))}%` : `Bottom ${Math.max(1, Math.round(p))}%`);
 
-function MetricRow({ metric, rank }) {
+function MetricRow({ metric, rank, profile }) {
   if (rank.value === null) {
+    // Accuracy from a few shots is real data: show it with its sample, just don't rank it.
+    if (metric.id === 'accuracy' && profile.accuracy.overall !== null) {
+      return (
+        <div className="metric-row">
+          <div className="metric-row-top"><span>{metric.label}</span><strong>{pct(profile.accuracy.overall)}</strong></div>
+          <div className="pct-track" title={accuracyGap(profile.shots)} />
+          <div className="metric-row-sub"><span className="pct-label low-sample">Not ranked · low sample</span><span>{profile.shots.label}</span></div>
+        </div>
+      );
+    }
     return (
       <div className="metric-row">
-        <div className="metric-row-top"><span>{metric.label}</span><strong><NA why={metric.id === 'accuracy' ? 'No shots attempted in the scouted matches.' : 'Needs 3+ scouted matches.'} /></strong></div>
+        <div className="metric-row-top"><span>{metric.label}</span><strong><NA why={metric.id === 'accuracy' ? 'No shots attempted in the scouted matches.' : `Needs ${LOW_SAMPLE_MATCHES}+ scouted matches.`} /></strong></div>
         <div className="pct-track" title="Not ranked: no value" />
       </div>
     );
@@ -97,8 +108,9 @@ export default function DeepDive() {
               <div className="team-tags" style={{ marginTop: 6 }}>
                 <RoleTag role={summary.role} /><RiskTag risk={summary.riskLabel} />
                 <Badge>{profile.matches} match{profile.matches === 1 ? '' : 'es'}</Badge>
-                {trend > 1.5 && <Badge tone="ok">↗ improving</Badge>}
-                {trend < -1.5 && <Badge tone="danger">↘ declining</Badge>}
+                {trend !== null && trend > 1.5 && <Badge tone="ok">↗ improving</Badge>}
+                {trend !== null && trend < -1.5 && <Badge tone="danger">↘ declining</Badge>}
+                {profile.matches > 0 && profile.matches < LOW_SAMPLE_MATCHES && <Badge tone="warn">Low sample</Badge>}
                 {summary.flags.filter((f) => f !== 'Low sample').map((f) => <Badge key={f}>{f}</Badge>)}
               </div>
             </div>
@@ -114,7 +126,9 @@ export default function DeepDive() {
             <div className="mini-stats" style={{ marginTop: 14 }}>
               <div><span>Average</span><strong><AnimatedValue value={fmt(profile.avg.total)} /> pts</strong></div>
               <div><span>Median</span><strong>{fmt(profile.reliability.median)} pts</strong></div>
-              <div><span>Last 3 vs avg</span><strong style={{ color: profile.form.vsAvg >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{profile.form.vsAvg >= 0 ? '+' : ''}{fmt(profile.form.vsAvg)}</strong></div>
+              <div><span>Last 3 vs avg</span>{profile.form.vsAvg === null
+                ? <strong><NA why={`Needs ${MIN_FORM_MATCHES}+ scouted matches: with ${profile.matches} the last 3 are the whole sample.`} /></strong>
+                : <strong style={{ color: profile.form.vsAvg >= 0 ? 'var(--ok)' : 'var(--danger)' }}>{profile.form.vsAvg >= 0 ? '+' : ''}{fmt(profile.form.vsAvg)}</strong>}</div>
             </div>
           </Card>
 
@@ -127,7 +141,7 @@ export default function DeepDive() {
             ]} />
           </Card>
 
-          <Card title="Shooting" subtitle="Accuracy across matches (made ÷ attempted)">
+          <Card title="Shooting" subtitle={`Accuracy across matches (made ÷ attempted) · ${profile.shots.label}${profile.shots.attempts && !profile.shots.enough ? ' · low sample' : ''}`}>
             <LineChart points={pm.filter((m) => m.efficiency !== null).map((m) => ({ x: `Q${m.matchNumber}`, y: m.efficiency * 100 }))} yLabel="Accuracy %" />
             <div className="mini-stats" style={{ marginTop: 14 }}>
               <div><span>Auto accuracy</span><strong>{profile.accuracy.auto === null ? <NA why="No auto shots attempted." /> : pct(profile.accuracy.auto)}</strong></div>
@@ -208,7 +222,7 @@ export default function DeepDive() {
             {notes.risks.length ? <ul className="insight-list bad">{notes.risks.map((t) => <li key={t}><Icon name="alert" size={15} />{t}</li>)}</ul> : <p className="muted">Nothing concerning in the data.</p>}
           </Card>
           <Card title="Metric ranks">
-            <div className="metric-rows">{METRICS.map((m) => <MetricRow key={m.id} metric={m} rank={rank[m.id]} />)}</div>
+            <div className="metric-rows">{METRICS.map((m) => <MetricRow key={m.id} metric={m} rank={rank[m.id]} profile={profile} />)}</div>
           </Card>
         </div>
       </div>
@@ -218,16 +232,16 @@ export default function DeepDive() {
 
 // ------------------------------------------------------------------ compare ---
 
-const LOW_SAMPLE = 3;
+const LOW_SAMPLE = LOW_SAMPLE_MATCHES;
 const shotsNote = (p) => `${p.shots.made}/${p.shots.attempts} shots`;
-// [label, value, show, higher is better, sample note, why the value can be missing]
+// [label, value, show, higher is better, sample note, why the value can be missing, enough evidence to be 'best']
 const COMPARE_ROWS = [
-  ['Matches scouted', (p) => p.matches, (v) => v, true],
+  ['Matches scouted', (p) => p.matches, (v) => v, true, null, null, () => true],
   ['Average points', (p) => p.avg.total, (v) => fmt(v), true],
   ['Autonomous points', (p) => p.avg.auto, (v) => fmt(v), true],
   ['Teleop fuel points', (p) => p.avg.tele, (v) => fmt(v), true],
   ['Shots per match', (p) => p.avg.shots, (v) => fmt(v), true, (p) => `${p.shots.attempts} over ${p.matches}`],
-  ['Accuracy', (p) => p.accuracy.overall, (v) => pct(v), true, shotsNote, 'No shots were attempted in the scouted matches, so accuracy is undefined (not 0%).'],
+  ['Accuracy', (p) => p.accuracy.overall, (v) => pct(v), true, shotsNote, 'No shots were attempted in the scouted matches, so accuracy is undefined (not 0%).', (p) => p.shots.enough],
   ['Endgame points', (p) => p.avg.climb, (v) => fmt(v), true],
   ['Climb success rate', (p) => p.climb.rate, (v) => pct(v), true, (p) => `${p.climb.successes} of ${p.matches}`],
   ['Uptime', (p) => p.reliability.uptime, (v) => pct(v), true],
@@ -284,11 +298,14 @@ export function Compare() {
             <table className="table compare">
               <thead><tr><th>Metric</th>{sel.map((t, i) => <th key={t} className="num" style={{ color: SERIES_COLORS[i] }}>{t}</th>)}</tr></thead>
               <tbody>
-                {COMPARE_ROWS.map(([label, get, show, higher, note, why]) => {
+                {COMPARE_ROWS.map(([label, get, show, higher, note, why, enough = (p) => p.matches >= LOW_SAMPLE]) => {
                   const profs = sel.map((t) => field.profiles.get(t));
                   const vals = profs.map(get);
                   const known = vals.filter((v) => v !== null && v !== undefined);
-                  const best = known.length ? (higher ? Math.max(...known) : Math.min(...known)) : null;
+                  // Only teams with enough data can be highlighted as best; a 1-match or 4-shot number
+                  // is shown but never crowned.
+                  const solid = vals.filter((v, i) => v !== null && v !== undefined && enough(profs[i]));
+                  const best = solid.length ? (higher ? Math.max(...solid) : Math.min(...solid)) : null;
                   return (
                     <tr key={label}>
                       <td>{label}</td>
@@ -296,7 +313,7 @@ export function Compare() {
                         const missing = v === null || v === undefined;
                         const thin = profs[i].matches < LOW_SAMPLE;
                         return (
-                          <td key={sel[i]} className={`num ${!missing && known.length > 1 && v === best && known.some((x) => x !== best) ? 'best-cell' : ''}`}>
+                          <td key={sel[i]} className={`num ${!missing && enough(profs[i]) && known.length > 1 && v === best && known.some((x) => x !== best) ? 'best-cell' : ''}`}>
                             {missing ? <NA why={why || 'Not enough data.'} /> : show(v)}
                             {note && <span className="cell-sub">{note(profs[i])}</span>}
                             {label === 'Matches scouted' && thin && <span className="cell-sub low-sample" title={`Fewer than ${LOW_SAMPLE} scouted matches: treat every number for this team as a rough guide.`}>low sample</span>}

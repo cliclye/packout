@@ -389,6 +389,7 @@ export function Toasts() {
         <div key={t.id} className={`toast toast-${t.kind}`}>
           <Icon name={t.kind === 'error' || t.kind === 'warn' ? 'alert' : t.kind === 'success' ? 'check' : 'info'} size={16} />
           <span>{t.message}</span>
+          {t.action && <button type="button" className="btn btn-sm" onClick={() => { store.dismissToast(t.id); t.action.run(); }}>{t.action.label}</button>}
           <button type="button" className="icon-btn" onClick={() => store.dismissToast(t.id)} aria-label="Dismiss">
             <Icon name="x" size={14} />
           </button>

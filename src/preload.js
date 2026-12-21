@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('packout', {
   workspace: {
     load: () => call('workspace:load'),
     save: (data) => call('workspace:save', data),
+    backup: (label, text) => call('workspace:backup', label, text),
   },
   dialog: {
     folders: () => call('dialog:folder'),

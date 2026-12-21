@@ -18,15 +18,20 @@ export function BarList({ items, format = (v) => fmt(v), onSelect, selected, max
         <button
           key={it.key}
           type="button"
-          className={`barrow ${selected === it.key ? 'selected' : ''}`}
+          className={`barrow ${selected === it.key ? 'selected' : ''} ${it.sub ? 'has-sub' : ''}`}
+          title={it.title}
           onClick={() => onSelect && onSelect(it.key)}
         >
-          <span className="barrow-rank">{idx + 1}</span>
+          {/* rank: explicit when given (null = shown but not ranked), otherwise the position */}
+          <span className="barrow-rank">{it.rank === undefined ? idx + 1 : it.rank === null ? '–' : it.rank}</span>
           <span className="barrow-label">{it.label}</span>
           <span className="bartrack">
-            <span className="barfill" style={{ width: `${Math.max(2, (Math.max(0, it.value) / top) * 100)}%`, animationDelay: `${Math.min(idx, 14) * 35}ms` }} />
+            <span className={`barfill ${it.low ? 'low' : ''}`} style={{ width: `${Math.max(2, (Math.max(0, it.value) / top) * 100)}%`, animationDelay: `${Math.min(idx, 14) * 35}ms` }} />
           </span>
-          <span className="barrow-value">{format(it.value)}</span>
+          <span className="barrow-value">
+            {format(it.value)}
+            {it.sub && <small className={it.low ? 'low-sample' : ''}>{it.sub}</small>}
+          </span>
         </button>
       ))}
     </div>

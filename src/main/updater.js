@@ -5,6 +5,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const { writeFileAtomic } = require('./util');
+const policy = require('./updatePolicy');
 
 const run = promisify(execFile);
 const REPO = 'cliclye/packout';
@@ -12,7 +13,29 @@ const isWin = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
 
 let emit = () => {};
-let cached = null; // { at, info }
+let cached = null; // { at, info } from the last successful check in this session
+let saved = null; // persisted policy state: last successful check, current failure, backoff
+const CHECK_TIMEOUT_MS = 15000;
+
+const stateFile = () => path.join(app.getPath('userData'), 'update-state.json');
+function loadState() {
+  if (saved) return saved;
+  try {
+    saved = JSON.parse(fs.readFileSync(stateFile(), 'utf8')) || {};
+  } catch {
+    saved = {};
+  }
+  return saved;
+}
+function saveState(next) {
+  saved = next;
+  try {
+    writeFileAtomic(stateFile(), JSON.stringify(next));
+  } catch {
+    /* best effort: the in-memory state still applies this session */
+  }
+}
+const timeText = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 let installing = false;
 
 const setEmitter = (fn) => { emit = fn; };
@@ -59,28 +82,66 @@ function canInstallHere() {
   return false;
 }
 
-/** Looks at the newest published GitHub release. Cached for 10 minutes unless forced. */
+/**
+ * Looks at the newest published GitHub release. Cached for 10 minutes unless forced.
+ *
+ * Never throws for a failed check: it returns the last successful result with `fresh: false`
+ * and a `failure` saying what went wrong and when the next try is, so a failed check is never
+ * shown as "you're on the newest version".
+ */
 async function check({ force = false } = {}) {
-  if (!force && cached && Date.now() - cached.at < 10 * 60 * 1000) return cached.info;
-  const res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers: { 'User-Agent': 'Packout-Desktop', Accept: 'application/vnd.github+json' },
-  });
-  if (!res.ok) throw new Error(res.status === 403 ? 'GitHub is rate-limiting update checks right now. Try again later.' : `Could not check for updates (HTTP ${res.status}).`);
-  const rel = await res.json();
+  const current = app.getVersion();
+  const st = loadState();
+  if (!force && cached && Date.now() - cached.at < 10 * 60 * 1000) return policy.report(st, { current, fresh: true, isNewer });
+  const gate = policy.mayCheck(st, { force });
+  if (!gate.allowed) return policy.report(st, { current, fresh: false, isNewer });
+
+  let rel;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), CHECK_TIMEOUT_MS);
+    let res;
+    try {
+      res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+        headers: { 'User-Agent': 'Packout-Desktop', Accept: 'application/vnd.github+json' },
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      const f = policy.classifyFailure(res.status, res.headers);
+      saveState(policy.onFailure(st, f));
+      return policy.report(saved, { current, fresh: false, isNewer });
+    }
+    rel = await res.json();
+  } catch (e) {
+    const message = e && e.name === 'AbortError' ? 'GitHub did not answer within 15 seconds.' : 'Could not reach GitHub (offline or blocked network).';
+    saveState(policy.onFailure(st, { kind: 'network', message }));
+    return policy.report(saved, { current, fresh: false, isNewer });
+  }
   const latest = String(rel.tag_name || '').replace(/^v/i, '');
   const asset = pickAsset(rel.assets);
   const info = {
-    current: app.getVersion(),
+    current,
     latest,
-    available: Boolean(latest) && isNewer(latest, app.getVersion()),
+    available: Boolean(latest) && isNewer(latest, current),
     notes: rel.body || '',
     page: rel.html_url,
     asset: asset ? { name: asset.name, url: asset.browser_download_url, size: asset.size } : null,
     canInstall: Boolean(asset) && canInstallHere(),
     checkedAt: Date.now(),
   };
+  saveState(policy.onSuccess(st, info));
   cached = { at: Date.now(), info };
-  return info;
+  return policy.report(saved, { current, fresh: true, isNewer });
+}
+
+/** A one-line description of a failed check, for errors thrown by install(). */
+function failureText(info) {
+  const f = info.failure;
+  if (!f) return 'Could not check for updates.';
+  return `${f.message}${f.retryAt ? ` Try again after ${timeText(f.retryAt)}.` : ''}`;
 }
 
 async function download(asset, dest) {
@@ -109,6 +170,9 @@ async function download(asset, dest) {
 async function install() {
   if (installing) throw new Error('An update is already being installed.');
   const info = await check({ force: true });
+  // If the check failed, a recent successful check (kept from earlier) can still drive the
+  // install: the download itself comes from github.com, not the rate-limited API.
+  if (!info.fresh && !(info.available && info.asset)) throw new Error(failureText(info));
   if (!info.available) throw new Error('You already have the newest version.');
   if (!info.canInstall) throw new Error('This copy of Packout can’t update itself. Download the new version from the release page.');
   installing = true;

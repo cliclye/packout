@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, hasDesktop } from '../api';
+import { clearScope, describeCounts } from '../../shared/dataTools';
 import { store, useApp, useCurrent } from '../store';
 import { Badge, Button, Card, Field, Icon, LogBox, PageHeader, Stat, Spinner, confirmDialog } from '../components/ui';
 import { importPaths } from '../lib/importing';
@@ -120,10 +121,30 @@ export default function Sync() {
     }
     setIncoming(null);
   };
+  // Destructive clears name the competition and exactly what goes and stays, save a recovery
+  // backup first (aborting if that fails), and offer Undo.
   const clear = async (kind) => {
-    const labels = { samples: 'Remove the demo data?', paths: 'Delete all robot paths?', all: 'Delete all scouting data?' };
-    const ok = await confirmDialog({ title: labels[kind], message: kind === 'samples' ? 'Only the built-in demo records are removed.' : 'This removes imported records from this competition. Original files on disk are not touched.', confirmLabel: 'Delete', danger: true });
-    if (ok) store.clearData(kind);
+    const scope = clearScope(comp, kind);
+    if (!scope.total) return;
+    const what = describeCounts(scope.counts);
+    const titles = { samples: 'Remove the demo data?', paths: `Delete all robot paths from “${scope.compName}”?`, all: `Clear all data from “${scope.compName}”?` };
+    const message = kind === 'samples'
+      ? `Removes only the built-in demo records (${what}). Your own data is not touched.`
+      : `This deletes ${what} from “${scope.compName}” only. Kept: ${scope.kept.join(', ')}. Original files on disk and on the phones are not touched. A backup is saved first, and you can undo right after.`;
+    const ok = await confirmDialog({ title: titles[kind], message, confirmLabel: kind === 'samples' ? 'Remove demo data' : `Delete ${scope.total} item${scope.total === 1 ? '' : 's'}`, danger: kind !== 'samples' });
+    if (!ok) return;
+    let backup = '';
+    if (kind !== 'samples' && hasDesktop) {
+      try {
+        backup = await api.workspace.backup(`${scope.compName}-before-clear`, store.exportCompetitionJson());
+      } catch (e) {
+        store.toast(`Nothing was deleted: the backup could not be saved (${e.message}).`, 'error');
+        return;
+      }
+    }
+    const done = store.clearData(kind);
+    if (!done) return;
+    store.toast(`Deleted ${what} from “${scope.compName}”.${backup ? ' Backup saved in Packout’s backups folder.' : ''}`, 'success', { label: 'Undo', run: () => { if (store.undoClear(done)) store.toast('Restored.', 'success'); } });
   };
 
   const hasDemo = [...comp.matches, ...comp.pits, ...comp.paths].some((x) => String(x.id).startsWith('sample:'));
@@ -207,8 +228,9 @@ export default function Sync() {
                 {comp.matches.length === 0 && comp.pits.length === 0 && <Button icon="sparkles" onClick={() => store.loadSampleData()}>Load demo data</Button>}
                 {hasDemo && <Button onClick={() => clear('samples')}>Remove demo data</Button>}
                 <Button variant="danger" icon="trash" onClick={() => clear('paths')} disabled={!comp.paths.length}>Clear paths</Button>
-                <Button variant="danger" icon="trash" onClick={() => clear('all')} disabled={!comp.matches.length && !comp.pits.length && !comp.paths.length}>Clear all data</Button>
+                <Button variant="danger" icon="trash" onClick={() => clear('all')} disabled={!clearScope(comp, 'all').total}>Clear all data</Button>
               </div>
+              <p className="muted" style={{ marginTop: 10 }}>Clearing affects only “{comp.name}”. A backup is saved first and you can undo right after.</p>
             </Card>
 
             <Card title="Activity">

@@ -3,6 +3,7 @@ import { api } from './api';
 import * as M from '../shared/models';
 import { summarize } from '../shared/analytics';
 import { sampleMatches, samplePits, samplePaths } from '../shared/sample';
+import { applyClear, clearScope, describeCounts, restoreClear } from '../shared/dataTools';
 
 /**
  * App state: a list of competitions (each an isolated workspace) plus UI state.
@@ -215,10 +216,11 @@ export const store = {
   },
 
   // -- toasts
-  toast(message, kind = 'info') {
+  /** @param action optional { label, run } shown as a button (e.g. Undo); such toasts stay longer. */
+  toast(message, kind = 'info', action = null) {
     const id = Math.random().toString(36).slice(2);
-    setState({ toasts: [...state.toasts, { id, kind, message }] });
-    setTimeout(() => setState({ toasts: state.toasts.filter((t) => t.id !== id) }), kind === 'error' ? 7000 : 3800);
+    setState({ toasts: [...state.toasts, { id, kind, message, action }] });
+    setTimeout(() => setState({ toasts: state.toasts.filter((t) => t.id !== id) }), action ? 15000 : kind === 'error' ? 7000 : 3800);
   },
   dismissToast(id) {
     setState({ toasts: state.toasts.filter((t) => t.id !== id) });
@@ -330,18 +332,27 @@ export const store = {
       'Loaded demo data'
     );
   },
+  /** Removes data from the current competition; returns the scope (with the removed records) for undo. */
   clearData(kind) {
+    const cur = getCurrent();
+    if (!cur) return null;
+    const scope = clearScope(cur, kind);
+    const what = describeCounts(scope.counts);
     mutateCurrent(
-      (c) => {
-        if (kind === 'samples') {
-          const keep = (x) => !String(x.id).startsWith('sample:');
-          return { ...c, matches: c.matches.filter(keep), pits: c.pits.filter(keep), paths: c.paths.filter(keep) };
-        }
-        if (kind === 'paths') return { ...c, paths: [] };
-        return { ...c, matches: [], pits: [], paths: [], videos: [] };
-      },
-      kind === 'samples' ? 'Removed demo data' : kind === 'paths' ? 'Cleared all paths' : 'Cleared all scouting data'
+      (c) => applyClear(c, scope),
+      kind === 'samples' ? `Removed demo data (${what})` : kind === 'paths' ? `Cleared all paths (${what})` : `Cleared all data (${what})`
     );
+    return scope;
+  },
+  /** Puts back what clearData removed, into the competition it came from. */
+  undoClear(scope) {
+    const target = state.competitions.find((c) => c.id === scope.compId);
+    if (!target) return false;
+    let next = restoreClear(target, scope);
+    next = { ...next, log: [...next.log, `${new Date().toISOString()}  Undid clear (${describeCounts(scope.counts)} restored)`].slice(-300) };
+    setState({ competitions: state.competitions.map((c) => (c.id === target.id ? next : c)) });
+    scheduleSave();
+    return true;
   },
   appendLog(message) {
     mutateCurrent((c) => c, message);

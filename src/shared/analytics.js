@@ -5,7 +5,9 @@
 const { estimatedScore, shootingEfficiency, totalAttempts, totalMade, byNatural, naturalNumber } = require('./models');
 
 /** Matches needed before consistency (score spread) is shown; with fewer it is "not enough data". */
-const MIN_CONSISTENCY_MATCHES = 3;
+const { LOW_SAMPLE_MATCHES, accuracyEvidence, lowSample } = require('./evidence');
+
+const MIN_CONSISTENCY_MATCHES = LOW_SAMPLE_MATCHES;
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -47,7 +49,8 @@ function riskLabel(avgBroke, reliability, flags) {
 function roleFor(rank, count, s) {
   if (rank <= 8) return 'Captain Core';
   if (s.defenseIndex >= 70 && s.reliability >= 55) return 'Defense Anchor';
-  if (s.shootingEfficiency >= 0.7 && s.averageScore >= 8) return 'Efficient Scorer';
+  // Needs enough shots: a 4/4 single match is not evidence of an efficient scorer.
+  if (s.accuracyEnough && s.shootingEfficiency >= 0.7 && s.averageScore >= 8) return 'Efficient Scorer';
   if (s.climbRate >= 0.7) return 'Endgame Value';
   if (rank <= Math.max(16, count / 3)) return 'First Round';
   return 'Depth';
@@ -106,6 +109,9 @@ function summarize(matches, pits, paths) {
       accuracy: shotAttempts ? shotsMade / shotAttempts : null,
       shotAttempts,
       shotsMade,
+      // Whether the accuracy rests on enough shots to rank or compare (see shared/evidence).
+      accuracyEnough: accuracyEvidence(shotsMade, shotAttempts, matchCount).enough,
+      lowSample: lowSample(matchCount),
       reliability,
       defenseIndex,
       averageBrokeSeconds: avgBroke,
